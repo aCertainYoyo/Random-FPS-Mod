@@ -1,0 +1,25 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "io.github.acertainyoyo.randomfps.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "mc.HudMixin",
+    "mc.LevelExtractorMixin",
+    "mc.MinecraftMixin",
+    "mc.OptionsMixin",
+    "mc.QuadParticleGroupMixin",
+    "sodium.AbstractBlockRenderContextMixin",
+    "sodium.BlockRendererMixin",
+    "sodium.ChunkBuilderMeshingTaskMixin",
+    "sodium.DefaultChunkRendererMixin",
+    "sodium.OcclusionCullerMixin",
+    "sodium.RenderRegionMixin",
+    "sodium.RenderSectionManagerMixin",
+    "sodium.RenderSectionMixin",
+    "sodium.SodiumWorldRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

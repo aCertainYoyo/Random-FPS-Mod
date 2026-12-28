@@ -1,0 +1,97 @@
+package io.github.acertainyoyo.randomfps.mixin.sodium;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import io.github.acertainyoyo.randomfps.RandomFpsMod;
+import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
+import io.github.acertainyoyo.randomfps.occlusion.CullingEngine;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer;
+import net.caffeinemc.mods.sodium.client.render.chunk.RenderSectionManager;
+import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
+import net.caffeinemc.mods.sodium.client.util.FogParameters;
+import net.minecraft.client.Camera;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.BlockDestructionProgress;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.SortedSet;
+
+@Mixin(value = SodiumWorldRenderer.class, remap = false)
+public abstract class SodiumWorldRendererMixin {
+    @Shadow
+    @Final
+    private Minecraft client;
+
+    @Shadow
+    private RenderSectionManager renderSectionManager;
+
+    @Inject(method = "setupTerrain", at = @At("HEAD"))
+    private void randomfps$onSetupTerrain(
+            Camera camera,
+            Viewport viewport,
+            FogParameters fogParameters,
+            boolean spectator,
+            boolean updateChunksImmediately,
+            Matrix4f cullMatrix,
+            CallbackInfo ci
+    ) {
+        RandomFpsConfig cfg = RandomFpsMod.getConfig();
+        CullingEngine engine = RandomFpsMod.getEngine();
+        Vec3 pos = camera.position();
+        boolean isSpectator = this.client.player != null && this.client.player.isSpectator();
+
+        boolean cavityChanged = engine.beginFrame(pos.x, pos.y, pos.z, isSpectator, cfg);
+        if (cavityChanged && this.renderSectionManager != null) {
+            this.renderSectionManager.markGraphDirty();
+        }
+    }
+
+    @Inject(method = "unloadLevel", at = @At("HEAD"))
+    private void randomfps$onUnloadLevel(CallbackInfo ci) {
+        RandomFpsMod.getEngine().resetWorld();
+    }
+
+    @Inject(method = "extractBlockEntity", at = @At("HEAD"), cancellable = true)
+    private void randomfps$cullHiddenBlockEntity(
+            BlockEntity blockEntity,
+            PoseStack poseStack,
+            Camera camera,
+            float tickDelta,
+            Long2ObjectMap<SortedSet<BlockDestructionProgress>> blockBreakingProgressions,
+            LevelRenderState renderState,
+            boolean isGlobal,
+            CallbackInfo ci
+    ) {
+        // Leave global off-screen block entities (e.g. beacon beams, end gateways) unculled
+        if (isGlobal || blockEntity == null) {
+            return;
+        }
+        BlockPos pos = blockEntity.getBlockPos();
+        if (!RandomFpsMod.getEngine().isBlockEntityVisible(
+                pos.getX(), pos.getY(), pos.getZ(), RandomFpsMod.getConfig())) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "getDebugStrings", at = @At("RETURN"), cancellable = true)
+    private void randomfps$appendDebugStrings(boolean detailed, CallbackInfoReturnable<Collection<String>> cir) {
+        Collection<String> original = cir.getReturnValue();
+        List<String> extended = original != null ? new ArrayList<>(original) : new ArrayList<>(1);
+        extended.add(RandomFpsMod.getEngine().getStats().formatF3Line(RandomFpsMod.getConfig().enabled));
+        cir.setReturnValue(extended);
+    }
+}
