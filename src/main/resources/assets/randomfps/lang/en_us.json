@@ -1,0 +1,53 @@
+{
+  "key.category.randomfps.general": "Random FPS Mod",
+  "key.randomfps.toggle_culling": "Toggle Top-Layer Culling",
+  "key.randomfps.toggle_hud": "Toggle Culling Debug HUD",
+  "randomfps.message.culling_enabled": "Random FPS Culling: ON",
+  "randomfps.message.culling_disabled": "Random FPS Culling: OFF",
+  "randomfps.message.hud_enabled": "Random FPS Debug HUD: ON",
+  "randomfps.message.hud_disabled": "Random FPS Debug HUD: OFF",
+
+  "randomfps.options.page.title": "Random FPS",
+
+  "randomfps.options.enabled.name": "Enable Top-Layer Culling",
+  "randomfps.options.enabled.tooltip": "Master toggle for Random FPS Mod's deep Sodium occlusion and top-layer visibility culling.",
+
+  "randomfps.options.strict_cave_culling.name": "Strict Camera-Cavity Cave Culling",
+  "randomfps.options.strict_cave_culling.tooltip": "Computes exact air-cavity reachability from your camera eyes inside the origin section and 3x3x3 neighborhood so sealed underground caves never leak into Sodium's render graph.",
+
+  "randomfps.options.strict_empty_section_culling.name": "Fix Empty-Cave Entity Leak",
+  "randomfps.options.strict_empty_section_culling.tooltip": "Tracks all reachable air sections directly instead of assuming empty sections are always visible, instantly culling mobs inside large hollow caves.",
+
+  "randomfps.options.tight_face_culling.name": "Exact Per-Facing Face Culling",
+  "randomfps.options.tight_face_culling.tooltip": "Tracks exact per-facing quad bounds for each chunk section and removes Sodium's +/-3 block margin so unseen undersides and back-facing sides are never submitted to the GPU.",
+
+  "randomfps.options.sealed_cavity_mesh_culling.name": "Skip Sealed-Cavity Meshing",
+  "randomfps.options.sealed_cavity_mesh_culling.tooltip": "During chunk meshing, omits block faces facing completely enclosed or unreachable underground cavities inside partially visible surface sections, rebuilding immediately if exposed.",
+
+  "randomfps.options.defer_occluded_builds.name": "Defer Occluded Chunk Builds",
+  "randomfps.options.defer_occluded_builds.tooltip": "Skips compiling and uploading GPU meshes for completely unreachable underground sections until they actually become visible.",
+
+  "randomfps.options.entity_voxel_culling.name": "Entity Voxel Raycast Culling",
+  "randomfps.options.entity_voxel_culling.tooltip": "Combines O(1) section/cavity culling with fast 3D DDA voxel raycasting and spatial caching so thousands of hidden mobs behind floors or walls are skipped before extraction.",
+
+  "randomfps.options.block_entity_voxel_culling.name": "Block Entity Voxel Culling",
+  "randomfps.options.block_entity_voxel_culling.tooltip": "Occlusion-culls hidden block entities (chests, spawners, signs, banners, etc.) behind solid blocks.",
+
+  "randomfps.options.particle_voxel_culling.name": "Particle Occlusion Culling",
+  "randomfps.options.particle_voxel_culling.tooltip": "Skips extracting and rendering particles located inside sealed caves or behind solid blocks.",
+
+  "randomfps.options.aggressive_leaf_culling.name": "Aggressive Leaf Face Culling",
+  "randomfps.options.aggressive_leaf_culling.tooltip": "Skips interior faces between adjacent leaf blocks even in Fancy/Cutout graphics mode for extra FPS in dense forests.",
+
+  "randomfps.options.cull_named_entities.name": "Cull Hidden Named Entities",
+  "randomfps.options.cull_named_entities.tooltip": "Also occlusion-cull entities with custom nametags when completely hidden behind solid blocks. Glowing entities always stay visible.",
+
+  "randomfps.options.disable_in_spectator.name": "Relax Culling in Spectator",
+  "randomfps.options.disable_in_spectator.tooltip": "Automatically relaxes strict cavity/cave culling while in Spectator mode so flying through solid blocks works naturally.",
+
+  "randomfps.options.max_raycast_distance.name": "Max Voxel Raycast Distance",
+  "randomfps.options.max_raycast_distance.tooltip": "Maximum trace distance (in blocks) for per-entity and per-block-entity 3D DDA occlusion raycasts.",
+
+  "randomfps.options.show_debug_overlay.name": "Show Live Culling HUD",
+  "randomfps.options.show_debug_overlay.tooltip": "Displays a compact real-time HUD showing culled sections, face buckets, entities, block entities, and particles."
+}

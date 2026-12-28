@@ -1,0 +1,118 @@
+package io.github.acertainyoyo.randomfps.occlusion;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class SectionOcclusionDataTest {
+    private static long[] emptyBits() {
+        return new long[64];
+    }
+
+    private static void setSolid(long[] bits, int lx, int ly, int lz) {
+        int idx = SectionOcclusionData.voxelIndex(lx, ly, lz);
+        bits[idx >>> 6] |= (1L << (idx & 63));
+    }
+
+    private static int countBits(long[] bits) {
+        int total = 0;
+        for (long w : bits) {
+            total += Long.bitCount(w);
+        }
+        return total;
+    }
+
+    @Test
+    void allAirAndAllSolidSingletons() {
+        assertSame(SectionOcclusionData.ALL_AIR, SectionOcclusionData.fromOpaqueBits(emptyBits(), 0));
+        assertTrue(SectionOcclusionData.ALL_AIR.isAllAir());
+        assertEquals(SectionOcclusionData.MASK_ALL, SectionOcclusionData.ALL_AIR.getCavityFaceMask(1));
+
+        long[] full = new long[64];
+        java.util.Arrays.fill(full, -1L);
+        assertSame(SectionOcclusionData.ALL_SOLID, SectionOcclusionData.fromOpaqueBits(full, 4096));
+        assertTrue(SectionOcclusionData.ALL_SOLID.isAllSolid());
+        assertEquals(0, SectionOcclusionData.ALL_SOLID.getCavityCount());
+    }
+
+    @Test
+    void solidFloorAtLocalY0SealsDownFaceFromCameraAbove() {
+        long[] bits = emptyBits();
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                setSolid(bits, x, 0, z);
+            }
+        }
+        SectionOcclusionData data = SectionOcclusionData.fromOpaqueBits(bits, countBits(bits));
+
+        assertTrue(data.isLayerSolid(0));
+        assertFalse(data.isLayerSolid(1));
+        assertEquals(1, data.getCavityCount());
+
+        int out = data.computeCameraOutgoingMask(8.5, 2.62, 8.5, 0.18);
+        assertEquals(0, out & SectionOcclusionData.MASK_DOWN, "Solid floor at ly=0 must seal DOWN");
+        assertNotEquals(0, out & SectionOcclusionData.MASK_UP);
+        assertNotEquals(0, out & SectionOcclusionData.MASK_NORTH);
+        assertNotEquals(0, out & SectionOcclusionData.MASK_SOUTH);
+        assertNotEquals(0, out & SectionOcclusionData.MASK_WEST);
+        assertNotEquals(0, out & SectionOcclusionData.MASK_EAST);
+    }
+
+    @Test
+    void midSectionFloorSplitsIntoTwoCavitiesAndHoleMergesThem() {
+        long[] bits = emptyBits();
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                setSolid(bits, x, 6, z);
+            }
+        }
+        SectionOcclusionData data = SectionOcclusionData.fromOpaqueBits(bits, countBits(bits));
+
+        assertEquals(2, data.getCavityCount());
+        assertTrue(data.hasMultipleCavities());
+
+        int caveCavity = data.getCavityId(8, 2, 8);
+        int surfaceCavity = data.getCavityId(8, 8, 8);
+        assertNotEquals(0, caveCavity);
+        assertNotEquals(0, surfaceCavity);
+        assertNotEquals(caveCavity, surfaceCavity);
+
+        assertEquals(0, data.getCavityFaceMask(surfaceCavity) & SectionOcclusionData.MASK_DOWN);
+        assertEquals(0, data.getCavityFaceMask(caveCavity) & SectionOcclusionData.MASK_UP);
+
+        int camOutAbove = data.computeCameraOutgoingMask(8.5, 8.62, 8.5, 0.18);
+        assertEquals(0, camOutAbove & SectionOcclusionData.MASK_DOWN);
+        assertNotEquals(0, camOutAbove & SectionOcclusionData.MASK_UP);
+
+        // Break a 1x1 hole at (8, 6, 8): cavities must merge immediately!
+        SectionOcclusionData opened = data.withBlockUpdated(8, 6, 8, false);
+        assertEquals(1, opened.getCavityCount());
+        int camOutOpened = opened.computeCameraOutgoingMask(8.5, 8.62, 8.5, 0.18);
+        assertEquals(SectionOcclusionData.MASK_ALL, camOutOpened);
+    }
+
+    @Test
+    void completelyEnclosedInternalAirBubbleHasZeroFaceMask() {
+        long[] bits = new long[64];
+        java.util.Arrays.fill(bits, -1L);
+        // Carve a 3x3x3 pocket in the middle (6..8, 6..8, 6..8)
+        for (int y = 6; y <= 8; y++) {
+            for (int z = 6; z <= 8; z++) {
+                for (int x = 6; x <= 8; x++) {
+                    int idx = SectionOcclusionData.voxelIndex(x, y, z);
+                    bits[idx >>> 6] &= ~(1L << (idx & 63));
+                }
+            }
+        }
+        SectionOcclusionData data = SectionOcclusionData.fromOpaqueBits(bits, countBits(bits));
+        assertEquals(1, data.getCavityCount());
+        int bubbleId = data.getCavityId(7, 7, 7);
+        assertTrue(data.isCavitySealedInternal(bubbleId));
+        assertEquals(0, data.getCavityFaceMask(bubbleId));
+    }
+
+    @Test
+    void cameraEmbeddedInsideSolidRockFallsBackConservatively() {
+        assertEquals(-1, SectionOcclusionData.ALL_SOLID.computeCameraOutgoingMask(8.5, 8.5, 8.5, 0.18));
+    }
+}
