@@ -5,7 +5,7 @@ import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
 import io.github.acertainyoyo.randomfps.stats.CullingStats;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 
 /**
  * Compact optional live HUD overlay displaying real-time Random FPS Mod culling metrics.
@@ -19,7 +19,7 @@ public final class RandomFpsHudOverlay {
     private RandomFpsHudOverlay() {
     }
 
-    public static void extract(GuiGraphicsExtractor graphics) {
+    public static void render(GuiGraphics graphics) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
         if (!cfg.showDebugOverlay) {
             return;
@@ -60,10 +60,10 @@ public final class RandomFpsHudOverlay {
         int pad = 4;
 
         graphics.fill(x - pad, y - pad, x + width + pad, y + (lineH * 5) + pad - 1, BG_COLOR);
-        graphics.text(font, header, x, y, cfg.enabled ? TITLE_COLOR : MUTED_COLOR, true);
-        graphics.text(font, line1, x, y + lineH, TEXT_COLOR, true);
-        graphics.text(font, line2, x, y + lineH * 2, TEXT_COLOR, true);
-        graphics.text(font, line3, x, y + lineH * 3, TEXT_COLOR, true);
-        graphics.text(font, line4, x, y + lineH * 4, TEXT_COLOR, true);
+        graphics.drawString(font, header, x, y, cfg.enabled ? TITLE_COLOR : MUTED_COLOR, true);
+        graphics.drawString(font, line1, x, y + lineH, TEXT_COLOR, true);
+        graphics.drawString(font, line2, x, y + lineH * 2, TEXT_COLOR, true);
+        graphics.drawString(font, line3, x, y + lineH * 3, TEXT_COLOR, true);
+        graphics.drawString(font, line4, x, y + lineH * 4, TEXT_COLOR, true);
     }
 }

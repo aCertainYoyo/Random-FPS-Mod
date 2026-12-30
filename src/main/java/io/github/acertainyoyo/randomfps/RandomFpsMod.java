@@ -79,9 +79,9 @@ public final class RandomFpsMod implements ClientModInitializer {
             cfg.save();
             triggerRendererRefresh();
             if (client.player != null) {
-                client.player.sendOverlayMessage(Component.translatable(
+                client.player.displayClientMessage(Component.translatable(
                         cfg.enabled ? "randomfps.message.culling_enabled" : "randomfps.message.culling_disabled"
-                ));
+                ), true);
             }
         }
         while (TOGGLE_HUD_KEY.consumeClick()) {
@@ -89,9 +89,9 @@ public final class RandomFpsMod implements ClientModInitializer {
             cfg.showDebugOverlay = !cfg.showDebugOverlay;
             cfg.save();
             if (client.player != null) {
-                client.player.sendOverlayMessage(Component.translatable(
+                client.player.displayClientMessage(Component.translatable(
                         cfg.showDebugOverlay ? "randomfps.message.hud_enabled" : "randomfps.message.hud_disabled"
-                ));
+                ), true);
             }
         }
     }

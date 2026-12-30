@@ -1,12 +1,15 @@
 package io.github.acertainyoyo.randomfps.mixin.sodium;
 
+import com.mojang.blaze3d.textures.GpuSampler;
 import io.github.acertainyoyo.randomfps.RandomFpsMod;
 import io.github.acertainyoyo.randomfps.access.RenderRegionExt;
 import io.github.acertainyoyo.randomfps.access.RenderSectionExt;
 import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
 import io.github.acertainyoyo.randomfps.occlusion.CullingEngine;
 import io.github.acertainyoyo.randomfps.occlusion.SectionFaceBounds;
-import net.caffeinemc.mods.sodium.client.gpu.device.batch.MultiDrawBatch;
+import net.caffeinemc.mods.sodium.client.gl.device.CommandList;
+import net.caffeinemc.mods.sodium.client.gl.device.MultiDrawBatch;
+import net.caffeinemc.mods.sodium.client.render.chunk.ChunkRenderMatrices;
 import net.caffeinemc.mods.sodium.client.render.chunk.DefaultChunkRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.LocalSectionIndex;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
@@ -16,6 +19,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.lists.ChunkRenderListItera
 import net.caffeinemc.mods.sodium.client.render.chunk.region.RenderRegion;
 import net.caffeinemc.mods.sodium.client.render.chunk.terrain.TerrainRenderPass;
 import net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform;
+import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -27,14 +31,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * Replaces Sodium's loose +/-3 block section-wide directional face culling in
  * {@link DefaultChunkRenderer} with exact double-precision camera-plane culling against
  * each section's tight {@link SectionFaceBounds}.
- *
- * <p>Only the 1–4 {@link RenderRegion}s containing or touching the camera invalidate their
- * cached {@link MultiDrawBatch} on block movement; distant regions keep Sodium's batch cache hot.
  */
 @Mixin(value = DefaultChunkRenderer.class, remap = false)
 public abstract class DefaultChunkRendererMixin {
     @Unique
-    private static CameraTransform randomfps$prepareCamera;
+    private static CameraTransform randomfps$renderCamera;
 
     @Unique
     private static RenderRegion randomfps$fillRegion;
@@ -42,36 +43,46 @@ public abstract class DefaultChunkRendererMixin {
     @Unique
     private static CameraTransform randomfps$fillCamera;
 
-    @Inject(method = "prepare", at = @At("HEAD"))
-    private void randomfps$onPrepareStart(
+    @Inject(method = "render", at = @At("HEAD"))
+    private void randomfps$onRenderStart(
+            ChunkRenderMatrices matrices,
+            CommandList commandList,
             ChunkRenderListIterable renderLists,
+            TerrainRenderPass renderPass,
             CameraTransform camera,
+            FogParameters fogParameters,
             boolean useTranslucencySorting,
+            GpuSampler sampler,
             CallbackInfo ci
     ) {
-        randomfps$prepareCamera = camera;
+        randomfps$renderCamera = camera;
     }
 
-    @Inject(method = "prepare", at = @At("RETURN"))
-    private void randomfps$onPrepareEnd(
+    @Inject(method = "render", at = @At("RETURN"))
+    private void randomfps$onRenderEnd(
+            ChunkRenderMatrices matrices,
+            CommandList commandList,
             ChunkRenderListIterable renderLists,
+            TerrainRenderPass renderPass,
             CameraTransform camera,
+            FogParameters fogParameters,
             boolean useTranslucencySorting,
+            GpuSampler sampler,
             CallbackInfo ci
     ) {
-        randomfps$prepareCamera = null;
+        randomfps$renderCamera = null;
     }
 
     @Redirect(
-            method = "prepare",
+            method = "render",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/region/RenderRegion;getCachedBatch(Lnet/caffeinemc/mods/sodium/client/render/chunk/terrain/TerrainRenderPass;)Lnet/caffeinemc/mods/sodium/client/gpu/device/batch/MultiDrawBatch;"
+                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/region/RenderRegion;getCachedBatch(Lnet/caffeinemc/mods/sodium/client/render/chunk/terrain/TerrainRenderPass;)Lnet/caffeinemc/mods/sodium/client/gl/device/MultiDrawBatch;"
             )
     )
     private MultiDrawBatch randomfps$invalidateNearbyRegionBatch(RenderRegion region, TerrainRenderPass pass) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
-        CameraTransform cam = randomfps$prepareCamera;
+        CameraTransform cam = randomfps$renderCamera;
         if (cam != null && cfg.enabled && cfg.tightFaceCulling && !RandomFpsMod.getEngine().isSpectatorRelaxed()) {
             RenderRegionExt ext = (RenderRegionExt) (Object) region;
             if (ext.randomfps$updateClampedCameraBlock(cam.intX, cam.intY, cam.intZ)) {

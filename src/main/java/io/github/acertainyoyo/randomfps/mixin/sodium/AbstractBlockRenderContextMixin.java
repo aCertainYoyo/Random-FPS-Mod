@@ -4,7 +4,7 @@ import io.github.acertainyoyo.randomfps.RandomFpsMod;
 import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
 import io.github.acertainyoyo.randomfps.occlusion.MeshingThreadContext;
 import net.caffeinemc.mods.sodium.client.render.model.AbstractBlockRenderContext;
-import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.LeavesBlock;

@@ -16,11 +16,11 @@ import net.caffeinemc.mods.sodium.client.render.chunk.compile.ChunkBuildOutput;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.pipeline.FluidRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderMeshingTask;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderTask;
-import net.caffeinemc.mods.sodium.client.render.chunk.occlusion.DirectionalVisGraph;
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.TranslucentGeometryCollector;
 import net.caffeinemc.mods.sodium.client.util.task.CancellationToken;
 import net.caffeinemc.mods.sodium.client.world.LevelSlice;
 import net.caffeinemc.mods.sodium.client.world.cloned.ChunkRenderContext;
+import net.minecraft.client.renderer.chunk.VisGraph;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
@@ -55,9 +55,9 @@ public abstract class ChunkBuilderMeshingTaskMixin extends ChunkBuilderTask<Chun
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
         CullingEngine engine = RandomFpsMod.getEngine();
 
-        int sx = this.section.getChunkX();
-        int sy = this.section.getChunkY();
-        int sz = this.section.getChunkZ();
+        int sx = this.render.getChunkX();
+        int sy = this.render.getChunkY();
+        int sz = this.render.getChunkZ();
 
         VoxelOcclusionGrid grid = engine.getGrid();
         SectionOcclusionData sectionData = grid.getSection(sx, sy, sz);
@@ -79,9 +79,9 @@ public abstract class ChunkBuilderMeshingTaskMixin extends ChunkBuilderTask<Chun
 
         MeshingThreadContext ctx = MeshingThreadContext.get();
         ctx.begin(
-                this.section.getOriginX(),
-                this.section.getOriginY(),
-                this.section.getOriginZ(),
+                this.render.getOriginX(),
+                this.render.getOriginY(),
+                this.render.getOriginZ(),
                 sectionData,
                 reachableCavityMask,
                 filterCavities
@@ -100,22 +100,24 @@ public abstract class ChunkBuilderMeshingTaskMixin extends ChunkBuilderTask<Chun
             method = "execute(Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildContext;Lnet/caffeinemc/mods/sodium/client/util/task/CancellationToken;)Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildOutput;",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/occlusion/DirectionalVisGraph;setOpaque(III)V"
+                    target = "Lnet/minecraft/client/renderer/chunk/VisGraph;setOpaque(Lnet/minecraft/core/BlockPos;)V",
+                    remap = true
             )
     )
-    private void randomfps$captureOpaqueVoxelOnWorker(DirectionalVisGraph visGraph, int lx, int ly, int lz) {
+    private void randomfps$captureOpaqueVoxelOnWorker(VisGraph visGraph, BlockPos pos) {
         MeshingThreadContext ctx = MeshingThreadContext.get();
         if (ctx.isActive()) {
-            ctx.recordOpaqueVoxel(lx, ly, lz);
+            ctx.recordOpaqueVoxel(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
         }
-        visGraph.setOpaque(lx, ly, lz);
+        visGraph.setOpaque(pos);
     }
 
     @Redirect(
             method = "execute(Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildContext;Lnet/caffeinemc/mods/sodium/client/util/task/CancellationToken;)Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildOutput;",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/pipeline/FluidRenderer;render(Lnet/caffeinemc/mods/sodium/client/world/LevelSlice;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/BlockPos;Lnet/caffeinemc/mods/sodium/client/render/chunk/translucent_sorting/TranslucentGeometryCollector;Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildBuffers;)V"
+                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/pipeline/FluidRenderer;render(Lnet/caffeinemc/mods/sodium/client/world/LevelSlice;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/BlockPos;Lnet/caffeinemc/mods/sodium/client/render/chunk/translucent_sorting/TranslucentGeometryCollector;Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildBuffers;)V",
+                    remap = true
             )
     )
     private void randomfps$recordFluidBounds(
@@ -157,15 +159,15 @@ public abstract class ChunkBuilderMeshingTaskMixin extends ChunkBuilderTask<Chun
         ctx.end();
 
         if (completed) {
-            int sx = this.section.getChunkX();
-            int sy = this.section.getChunkY();
-            int sz = this.section.getChunkZ();
+            int sx = this.render.getChunkX();
+            int sy = this.render.getChunkY();
+            int sz = this.render.getChunkZ();
 
             CullingEngine engine = RandomFpsMod.getEngine();
             // Publish compact lazy opaque bitset into 64-shard grid (~50 ns, zero BFS!)
             engine.getGrid().putSection(sx, sy, sz, builtOpaqueData);
 
-            RenderSectionExt ext = (RenderSectionExt) (Object) this.section;
+            RenderSectionExt ext = (RenderSectionExt) (Object) this.render;
             ext.randomfps$setFaceBounds(bounds);
             ext.randomfps$setBuiltCavityMask(builtCavityMask);
 

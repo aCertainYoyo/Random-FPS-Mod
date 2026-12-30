@@ -7,22 +7,23 @@ import io.github.acertainyoyo.randomfps.occlusion.SectionOcclusionData;
 import io.github.acertainyoyo.randomfps.occlusion.VisibleSectionTracker;
 import io.github.acertainyoyo.randomfps.occlusion.VoxelOcclusionGrid;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
+import net.caffeinemc.mods.sodium.client.render.chunk.lists.RenderSectionVisitor;
 import net.caffeinemc.mods.sodium.client.render.chunk.occlusion.OcclusionCuller;
 import net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform;
 import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
 import net.caffeinemc.mods.sodium.client.util.collections.WriteQueue;
-import net.caffeinemc.mods.sodium.client.util.task.CancellationToken;
 import net.minecraft.core.SectionPos;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Deep integration into Sodium's {@link OcclusionCuller}:
+ * Deep integration into Sodium 0.8.x's {@link OcclusionCuller}:
  * <ol>
  *   <li>Masks the origin section's outgoing directions in {@code initWithinWorld} to ONLY the
  *       boundary faces actually reachable from the camera's exact air cavity — preventing Sodium
@@ -37,23 +38,20 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = OcclusionCuller.class, remap = false)
 public abstract class OcclusionCullerMixin {
     @Shadow
-    private Viewport viewport;
-
-    @Shadow
-    private SectionPos origin;
-
-    @Shadow
-    protected abstract void visitNeighbors(
+    private static void visitNeighbors(
             WriteQueue<RenderSection> queue,
             RenderSection section,
-            int outgoingWide,
-            int outgoingRegular,
-            int outgoingLocal,
-            SectionPos inBoundsOrigin
-    );
+            int outgoing,
+            int frame
+    ) {
+        throw new AssertionError();
+    }
 
-    @Shadow
-    protected abstract void visitAll(RenderSection section);
+    @Unique
+    private Viewport randomfps$viewport;
+
+    @Unique
+    private SectionPos randomfps$origin;
 
     @Unique
     private VisibleSectionTracker.Builder randomfps$trackerBuilder;
@@ -65,38 +63,43 @@ public abstract class OcclusionCullerMixin {
     private boolean randomfps$strictActive;
 
     @Unique
+    private boolean randomfps$inNearbyPass;
+
+    @Unique
     private int randomfps$nearbyCulledCount;
 
-    @Inject(method = "findVisible", at = @At("HEAD"))
-    private void randomfps$onFindVisibleStart(
-            OcclusionCuller.GraphOcclusionVisitor visitorWide,
-            OcclusionCuller.GraphOcclusionVisitor visitorRegular,
-            OcclusionCuller.VisibilityTestingVisitor visitorLocal,
+    @ModifyVariable(method = "findVisible", at = @At("HEAD"), argsOnly = true, ordinal = 0)
+    private RenderSectionVisitor randomfps$wrapVisitorAndBegin(
+            RenderSectionVisitor originalVisitor,
+            RenderSectionVisitor visitorArg,
             Viewport viewport,
-            float searchDistanceRegular,
-            float searchDistanceLocal,
+            float searchDistance,
             boolean useOcclusionCulling,
-            CancellationToken cancellationToken,
-            CallbackInfo ci
+            int frame
     ) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
         CullingEngine engine = RandomFpsMod.getEngine();
 
+        this.randomfps$viewport = viewport;
+        this.randomfps$origin = viewport.getChunkCoord();
         this.randomfps$nearbyCulledCount = 0;
+        this.randomfps$inNearbyPass = false;
         this.randomfps$strictActive = cfg.enabled
                 && cfg.strictCaveCulling
                 && !engine.isSpectatorRelaxed()
                 && useOcclusionCulling;
 
         CameraTransform transform = viewport.getTransform();
-        SectionPos originPos = viewport.getChunkCoord();
-
         long camCavityMask = engine.getGrid().computeCameraOriginCavityMask(
                 transform.x, transform.y, transform.z, CullingEngine.CAMERA_PROBE_MARGIN
         );
 
         this.randomfps$trackerBuilder = new VisibleSectionTracker.Builder(
-                1024, originPos.getX(), originPos.getY(), originPos.getZ(), camCavityMask
+                1024,
+                this.randomfps$origin.getX(),
+                this.randomfps$origin.getY(),
+                this.randomfps$origin.getZ(),
+                camCavityMask
         );
 
         if (this.randomfps$strictActive) {
@@ -106,25 +109,59 @@ public abstract class OcclusionCullerMixin {
         } else {
             this.randomfps$nearbyReachabilityMask = VoxelOcclusionGrid.ALL_NEARBY_27;
         }
+
+        return section -> {
+            VisibleSectionTracker.Builder builder = this.randomfps$trackerBuilder;
+            SectionPos origin = this.randomfps$origin;
+            if (builder != null && origin != null) {
+                int sx = section.getChunkX();
+                int sy = section.getChunkY();
+                int sz = section.getChunkZ();
+                int dx = sx - origin.getX();
+                int dy = sy - origin.getY();
+                int dz = sz - origin.getZ();
+
+                if (dx == 0 && dy == 0 && dz == 0) {
+                    builder.markOrigin(sx, sy, sz);
+                } else {
+                    int incoming = this.randomfps$inNearbyPass ? 0 : section.getIncomingDirections();
+                    if (incoming == 0) {
+                        int entryMask = SectionOcclusionData.MASK_ALL;
+                        if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) == 1) {
+                            if (dy == -1) entryMask = SectionOcclusionData.MASK_UP;
+                            else if (dy == 1) entryMask = SectionOcclusionData.MASK_DOWN;
+                            else if (dz == -1) entryMask = SectionOcclusionData.MASK_SOUTH;
+                            else if (dz == 1) entryMask = SectionOcclusionData.MASK_NORTH;
+                            else if (dx == -1) entryMask = SectionOcclusionData.MASK_EAST;
+                            else if (dx == 1) entryMask = SectionOcclusionData.MASK_WEST;
+                        }
+                        builder.markVisible(sx, sy, sz, entryMask);
+                    } else {
+                        builder.markVisible(sx, sy, sz, incoming);
+                    }
+                }
+            }
+            originalVisitor.visit(section);
+        };
     }
 
     @Inject(method = "findVisible", at = @At("RETURN"))
     private void randomfps$onFindVisibleEnd(
-            OcclusionCuller.GraphOcclusionVisitor visitorWide,
-            OcclusionCuller.GraphOcclusionVisitor visitorRegular,
-            OcclusionCuller.VisibilityTestingVisitor visitorLocal,
+            RenderSectionVisitor visitor,
             Viewport viewport,
-            float searchDistanceRegular,
-            float searchDistanceLocal,
+            float searchDistance,
             boolean useOcclusionCulling,
-            CancellationToken cancellationToken,
+            int frame,
             CallbackInfo ci
     ) {
         VisibleSectionTracker.Builder builder = this.randomfps$trackerBuilder;
         this.randomfps$trackerBuilder = null;
+        this.randomfps$viewport = null;
+        this.randomfps$origin = null;
+        this.randomfps$inNearbyPass = false;
 
         CullingEngine engine = RandomFpsMod.getEngine();
-        if (builder != null && (cancellationToken == null || !cancellationToken.isCancelled())) {
+        if (builder != null) {
             engine.getVisibleSections().publish(builder.build());
             engine.getStats().setNearbySectionsCulled(this.randomfps$nearbyCulledCount);
         }
@@ -134,108 +171,65 @@ public abstract class OcclusionCullerMixin {
             method = "initWithinWorld",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/occlusion/OcclusionCuller;visitNeighbors(Lnet/caffeinemc/mods/sodium/client/util/collections/WriteQueue;Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;IIILnet/minecraft/core/SectionPos;)V"
+                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/occlusion/OcclusionCuller;visitNeighbors(Lnet/caffeinemc/mods/sodium/client/util/collections/WriteQueue;Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;II)V"
             )
     )
     private void randomfps$restrictOriginOutgoingDirections(
-            OcclusionCuller instance,
             WriteQueue<RenderSection> queue,
             RenderSection originSection,
-            int outgoingWide,
-            int outgoingRegular,
-            int outgoingLocal,
-            SectionPos inBoundsOrigin
+            int outgoing,
+            int frame
     ) {
-        if (this.randomfps$strictActive && this.viewport != null) {
-            CameraTransform t = this.viewport.getTransform();
+        if (this.randomfps$strictActive && this.randomfps$viewport != null) {
+            CameraTransform t = this.randomfps$viewport.getTransform();
             int camOutgoing = RandomFpsMod.getEngine().getGrid().computeCameraOriginOutgoingMask(
                     t.x, t.y, t.z, CullingEngine.CAMERA_PROBE_MARGIN
             );
-            outgoingLocal &= camOutgoing;
-            outgoingRegular &= camOutgoing;
-            outgoingWide &= camOutgoing;
+            outgoing &= camOutgoing;
         }
-        this.visitNeighbors(queue, originSection, outgoingWide, outgoingRegular, outgoingLocal, inBoundsOrigin);
+        visitNeighbors(queue, originSection, outgoing, frame);
     }
 
-    @Redirect(
-            method = "processQueue",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/occlusion/OcclusionCuller$GraphOcclusionVisitor;visit(Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;Z)V",
-                    ordinal = 0
-            )
-    )
-    private void randomfps$recordRegularVisibleSection(
-            OcclusionCuller.GraphOcclusionVisitor visitor,
-            RenderSection section,
-            boolean visible
+    @Inject(method = "addNearbySections", at = @At("HEAD"))
+    private void randomfps$onNearbyStart(
+            RenderSectionVisitor visitor,
+            Viewport viewport,
+            int frame,
+            CallbackInfo ci
     ) {
-        // Recording REGULAR (360-degree camera-cavity occlusion-reachable sections) guarantees
-        // zero flicker during rapid 180-degree camera turns while still excluding 100% of sealed
-        // underground caves (since initWithinWorld & addNearbySections mask REGULAR too).
-        if (this.randomfps$trackerBuilder != null) {
-            this.randomfps$trackerBuilder.markVisible(
-                    section.getChunkX(),
-                    section.getChunkY(),
-                    section.getChunkZ(),
-                    section.getIncomingDirectionsRegular()
-            );
-        }
-        visitor.visit(section, visible);
+        this.randomfps$inNearbyPass = true;
     }
 
-    @Inject(method = "visitAll", at = @At("HEAD"))
-    private void randomfps$recordVisitAllSection(RenderSection section, CallbackInfo ci) {
-        VisibleSectionTracker.Builder builder = this.randomfps$trackerBuilder;
-        if (builder == null || this.origin == null) {
-            return;
-        }
-        int sx = section.getChunkX();
-        int sy = section.getChunkY();
-        int sz = section.getChunkZ();
-
-        int dx = sx - this.origin.getX();
-        int dy = sy - this.origin.getY();
-        int dz = sz - this.origin.getZ();
-
-        if (dx == 0 && dy == 0 && dz == 0) {
-            builder.markOrigin(sx, sy, sz);
-        } else {
-            // Compute exact face entry mask if face-adjacent to origin, else conservative all-faces
-            int entryMask = SectionOcclusionData.MASK_ALL;
-            if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) == 1) {
-                if (dy == -1) entryMask = SectionOcclusionData.MASK_UP;
-                else if (dy == 1) entryMask = SectionOcclusionData.MASK_DOWN;
-                else if (dz == -1) entryMask = SectionOcclusionData.MASK_SOUTH;
-                else if (dz == 1) entryMask = SectionOcclusionData.MASK_NORTH;
-                else if (dx == -1) entryMask = SectionOcclusionData.MASK_EAST;
-                else if (dx == 1) entryMask = SectionOcclusionData.MASK_WEST;
-            }
-            builder.markVisible(sx, sy, sz, entryMask);
-        }
+    @Inject(method = "addNearbySections", at = @At("RETURN"))
+    private void randomfps$onNearbyEnd(
+            RenderSectionVisitor visitor,
+            Viewport viewport,
+            int frame,
+            CallbackInfo ci
+    ) {
+        this.randomfps$inNearbyPass = false;
     }
 
     @Redirect(
             method = "addNearbySections",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/occlusion/OcclusionCuller;visitAll(Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;)V"
+                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/occlusion/OcclusionCuller;isWithinNearbySectionFrustum(Lnet/caffeinemc/mods/sodium/client/render/viewport/Viewport;Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;)Z"
             )
     )
-    private void randomfps$filterNearbySection(OcclusionCuller instance, RenderSection section) {
-        if (this.randomfps$strictActive && this.origin != null) {
-            int dx = section.getChunkX() - this.origin.getX();
-            int dy = section.getChunkY() - this.origin.getY();
-            int dz = section.getChunkZ() - this.origin.getZ();
+    private boolean randomfps$filterNearbySection(Viewport viewport, RenderSection section) {
+        if (this.randomfps$strictActive && this.randomfps$origin != null) {
+            int dx = section.getChunkX() - this.randomfps$origin.getX();
+            int dy = section.getChunkY() - this.randomfps$origin.getY();
+            int dz = section.getChunkZ() - this.randomfps$origin.getZ();
             if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && Math.abs(dz) <= 1) {
                 int bit = 1 << VoxelOcclusionGrid.nearbyBitIndex(dx, dy, dz);
                 if ((this.randomfps$nearbyReachabilityMask & bit) == 0) {
                     this.randomfps$nearbyCulledCount++;
-                    return;
+                    return false;
                 }
             }
         }
-        this.visitAll(section);
+        return OcclusionCuller.isWithinNearbySectionFrustum(viewport, section);
     }
 }

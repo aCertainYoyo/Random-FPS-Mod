@@ -12,10 +12,7 @@ import io.github.acertainyoyo.randomfps.occlusion.VoxelOcclusionGrid;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSectionManager;
-import net.caffeinemc.mods.sodium.client.render.chunk.storage.SectionStorage;
 import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
-import net.caffeinemc.mods.sodium.client.util.FogParameters;
-import net.minecraft.client.Camera;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -23,7 +20,6 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -37,8 +33,7 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     private ClientLevel level;
 
     @Shadow
-    @Final
-    private SectionStorage renderSections;
+    protected abstract RenderSection getRenderSection(int x, int y, int z);
 
     @Shadow
     public abstract void scheduleRebuild(int x, int y, int z, boolean important);
@@ -133,12 +128,11 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     }
 
     /**
-     * Fixes Sodium's empty-section entity visibility leak:
-     * Empty sky sections visited by {@code OcclusionCuller} remain visible, while empty sections
-     * inside sealed hollow underground caves return {@code false} in O(1).
+     * Enforces strict occlusion-graph visibility for all sections (including empty air sections
+     * inside sealed hollow underground caves).
      */
-    @Inject(method = "isSectionEmpty", at = @At("HEAD"), cancellable = true)
-    private void randomfps$fixEmptySectionEntityLeak(int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
+    @Inject(method = "isSectionVisible", at = @At("HEAD"), cancellable = true)
+    private void randomfps$enforceStrictSectionVisibility(int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
         CullingEngine engine = RandomFpsMod.getEngine();
         if (!cfg.enabled || !cfg.strictEmptySectionEntityCulling || engine.isSpectatorRelaxed()) {
@@ -178,13 +172,7 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
      * Schedules a non-blocking async rebuild if a skipped cavity ever becomes reachable.
      */
     @Inject(method = "finalizeRenderLists", at = @At("TAIL"))
-    private void randomfps$checkNewlyExposedCavities(
-            Camera camera,
-            Viewport viewport,
-            FogParameters fogParameters,
-            boolean forceSync,
-            CallbackInfo ci
-    ) {
+    private void randomfps$checkNewlyExposedCavities(Viewport viewport, CallbackInfo ci) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
         CullingEngine engine = RandomFpsMod.getEngine();
         if (!cfg.enabled || !cfg.sealedCavityMeshCulling || !engine.hasPartialCavitySections()) {
@@ -210,7 +198,7 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
             int sy = VoxelOcclusionGrid.unpackSectionY(key);
             int sz = VoxelOcclusionGrid.unpackSectionZ(key);
 
-            RenderSection section = this.renderSections.getCurrent(sx, sy, sz);
+            RenderSection section = this.getRenderSection(sx, sy, sz);
             if (section == null || section.isDisposed()) {
                 engine.removePartialCavitySection(key);
                 continue;

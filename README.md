@@ -1,6 +1,6 @@
 # Random FPS Mod
 
-A Fabric client-side performance mod for **Minecraft 26.3** with deep **Sodium 0.9.4+** renderer integration that aggressively culls anything you cannot see — sealed underground caves, unseen block faces, and hidden entities, block entities, and particles.
+A Fabric client-side performance mod for **Minecraft 1.21.11** with deep **Sodium 0.8.15+** renderer integration that aggressively culls anything you cannot see — sealed underground caves, unseen block faces, and hidden entities, block entities, and particles.
 
 ## What It Does
 
@@ -43,10 +43,10 @@ A Fabric client-side performance mod for **Minecraft 26.3** with deep **Sodium 0
 
 ## Requirements
 
-- Minecraft **26.3**
-- Fabric Loader **0.18.4+** (built with `0.19.3`)
-- Sodium **0.9.4+mc26.3** (required)
-- Java **25**
+- Minecraft **1.21.11**
+- Fabric Loader **0.18.4+** (built with `0.20.1`)
+- Sodium **0.8.15+mc1.21.11** (required)
+- Java **21+**
 
 ## Building from Source
 
