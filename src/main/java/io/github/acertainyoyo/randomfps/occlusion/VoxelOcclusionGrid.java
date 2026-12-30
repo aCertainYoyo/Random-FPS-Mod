@@ -1,6 +1,7 @@
 package io.github.acertainyoyo.randomfps.occlusion;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
 
 import java.util.concurrent.locks.StampedLock;
 
@@ -68,6 +69,20 @@ public final class VoxelOcclusionGrid {
     public void removeSection(int sx, int sy, int sz) {
         long key = packSectionKey(sx, sy, sz);
         shardFor(key).remove(key);
+    }
+
+    /**
+     * Immediately removes all cached occlusion sections strictly outside the Chebyshev chunk
+     * radius {@code maxChunkRadius} around {@code (centerX, centerZ)}.
+     *
+     * @return number of sections removed
+     */
+    public int purgeOutsideChunkRadius(int centerX, int centerZ, int maxChunkRadius) {
+        int removed = 0;
+        for (Shard shard : this.shards) {
+            removed += shard.purgeOutsideChunkRadius(centerX, centerZ, maxChunkRadius);
+        }
+        return removed;
     }
 
     public void clear() {
@@ -308,6 +323,29 @@ public final class VoxelOcclusionGrid {
             long stamp = this.lock.writeLock();
             try {
                 this.map.remove(key);
+            } finally {
+                this.lock.unlockWrite(stamp);
+            }
+        }
+
+        int purgeOutsideChunkRadius(int centerX, int centerZ, int maxChunkRadius) {
+            long stamp = this.lock.writeLock();
+            try {
+                if (this.map.isEmpty()) {
+                    return 0;
+                }
+                int removed = 0;
+                LongIterator it = this.map.keySet().iterator();
+                while (it.hasNext()) {
+                    long key = it.nextLong();
+                    int sx = unpackSectionX(key);
+                    int sz = unpackSectionZ(key);
+                    if (Math.abs(sx - centerX) > maxChunkRadius || Math.abs(sz - centerZ) > maxChunkRadius) {
+                        it.remove();
+                        removed++;
+                    }
+                }
+                return removed;
             } finally {
                 this.lock.unlockWrite(stamp);
             }

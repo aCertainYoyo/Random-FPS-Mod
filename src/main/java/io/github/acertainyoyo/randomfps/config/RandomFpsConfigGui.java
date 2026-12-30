@@ -91,6 +91,26 @@ public final class RandomFpsConfigGui implements ConfigEntryPoint {
         );
 
         page.addOption(
+                builder.createBooleanOption(id("instant_chunk_loading"))
+                        .setName(Component.translatable("randomfps.options.instant_chunk_loading.name"))
+                        .setTooltip(Component.translatable("randomfps.options.instant_chunk_loading.tooltip"))
+                        .setDefaultValue(true)
+                        .setImpact(OptionImpact.HIGH)
+                        .setBinding(v -> config.instantChunkLoading = v, () -> config.instantChunkLoading)
+                        .setStorageHandler(save)
+        );
+
+        page.addOption(
+                builder.createBooleanOption(id("instant_chunk_unloading"))
+                        .setName(Component.translatable("randomfps.options.instant_chunk_unloading.name"))
+                        .setTooltip(Component.translatable("randomfps.options.instant_chunk_unloading.tooltip"))
+                        .setDefaultValue(true)
+                        .setImpact(OptionImpact.HIGH)
+                        .setBinding(v -> config.instantChunkUnloading = v, () -> config.instantChunkUnloading)
+                        .setStorageHandler(save)
+        );
+
+        page.addOption(
                 builder.createBooleanOption(id("fast_buried_block_skip"))
                         .setName(Component.translatable("randomfps.options.fast_buried_block_skip.name"))
                         .setTooltip(Component.translatable("randomfps.options.fast_buried_block_skip.tooltip"))
