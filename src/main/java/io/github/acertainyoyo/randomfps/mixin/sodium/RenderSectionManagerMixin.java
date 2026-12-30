@@ -4,12 +4,14 @@ import io.github.acertainyoyo.randomfps.RandomFpsMod;
 import io.github.acertainyoyo.randomfps.access.RenderSectionExt;
 import io.github.acertainyoyo.randomfps.access.RenderSectionManagerExt;
 import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
+import io.github.acertainyoyo.randomfps.occlusion.ChunkDistancePolicy;
 import io.github.acertainyoyo.randomfps.occlusion.CullingEngine;
 import io.github.acertainyoyo.randomfps.occlusion.SectionOcclusionData;
 import io.github.acertainyoyo.randomfps.occlusion.SectionScanner;
 import io.github.acertainyoyo.randomfps.occlusion.VisibleSectionTracker;
 import io.github.acertainyoyo.randomfps.occlusion.VoxelOcclusionGrid;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import net.caffeinemc.mods.sodium.client.gl.arena.staging.StagingBuffer;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSectionManager;
 import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
@@ -17,6 +19,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import org.joml.Vector3dc;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -33,18 +36,17 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     private ClientLevel level;
 
     @Shadow
+    private Vector3dc cameraPosition;
+
+    @Shadow
     protected abstract RenderSection getRenderSection(int x, int y, int z);
+
+    @Shadow
+    protected abstract boolean sectionVisible(RenderSection section);
 
     @Shadow
     public abstract void scheduleRebuild(int x, int y, int z, boolean important);
 
-    /**
-     * Zero-stutter section registration:
-     * Runs ONLY the ~30ns palette check ({@code ALL_AIR} / {@code ALL_SOLID}) on the main thread.
-     * Mixed sections are only scanned on the main thread if they are inside the camera's immediate
-     * 3x3x3 neighborhood (&lt;=27 sections); all other mixed sections are populated FOR FREE on
-     * Sodium's parallel {@code ChunkBuilder} worker threads!
-     */
     @Inject(method = "onSectionAdded", at = @At("TAIL"))
     private void randomfps$onSectionAdded(int x, int y, int z, CallbackInfo ci) {
         if (this.level == null) {
@@ -68,8 +70,6 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
             return;
         }
 
-        // Mixed section: only scan synchronously if right around the camera (<= 27 sections).
-        // Everything else is filled in parallel by ChunkBuilderMeshingTaskMixin!
         if (Math.abs(x - engine.getCamSectionX()) <= 1
                 && Math.abs(y - engine.getCamSectionY()) <= 1
                 && Math.abs(z - engine.getCamSectionZ()) <= 1) {
@@ -127,10 +127,6 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
         RandomFpsMod.getEngine().resetWorld();
     }
 
-    /**
-     * Enforces strict occlusion-graph visibility for all sections (including empty air sections
-     * inside sealed hollow underground caves).
-     */
     @Inject(method = "isSectionVisible", at = @At("HEAD"), cancellable = true)
     private void randomfps$enforceStrictSectionVisibility(int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
@@ -145,10 +141,20 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     }
 
     /**
-     * Boosts Sodium's per-frame upload duration budget when Fast Chunk Loading is enabled
-     * (keeping Sodium's staging-buffer memory limit intact so VRAM stays bounded) so newly
-     * compiled chunks appear on screen much faster.
+     * Immediately presents newly built occlusion-visible sections anywhere within render distance
+     * on the exact frame they finish meshing.
      */
+    @Inject(method = "isSectionImmediatePresentationCandidate", at = @At("HEAD"), cancellable = true)
+    private void randomfps$enableFullDistanceImmediatePresentation(
+            RenderSection section,
+            CallbackInfoReturnable<Boolean> cir
+    ) {
+        RandomFpsConfig cfg = RandomFpsMod.getConfig();
+        if (cfg.enabled && cfg.fastChunkLoading && cfg.instantChunkLoading && this.cameraPosition != null) {
+            cir.setReturnValue(this.sectionVisible(section));
+        }
+    }
+
     @Redirect(
             method = "updateChunks",
             at = @At(
@@ -159,18 +165,32 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     private long randomfps$boostUploadDurationBudget(long frameFractionBudget, long minBudgetNanos) {
         long base = Math.max(frameFractionBudget, minBudgetNanos);
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
-        if (!cfg.enabled || !cfg.fastChunkLoading || cfg.chunkLoadSpeedBoost <= 1) {
+        if (!cfg.enabled) {
             return base;
         }
-        // Scale upload duration smoothly (e.g. 4x boost -> 2.5x upload time budget, capped at 50ms)
-        long scaled = (base * (2L + cfg.chunkLoadSpeedBoost)) / 3L;
-        return Math.min(scaled, 50_000_000L);
+        return ChunkDistancePolicy.computeUploadDurationBudgetNanos(
+                base, cfg.fastChunkLoading, cfg.instantChunkLoading, cfg.chunkLoadSpeedBoost
+        );
     }
 
-    /**
-     * Checks sections whose floor-sealed underground cavities were skipped during meshing.
-     * Schedules a non-blocking async rebuild if a skipped cavity ever becomes reachable.
-     */
+    @Redirect(
+            method = "updateChunks",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/caffeinemc/mods/sodium/client/gl/arena/staging/StagingBuffer;getUploadSizeLimit(J)J"
+            )
+    )
+    private long randomfps$boostUploadSizeLimit(StagingBuffer stagingBuffer, long avgFrameDuration) {
+        long base = stagingBuffer.getUploadSizeLimit(avgFrameDuration);
+        RandomFpsConfig cfg = RandomFpsMod.getConfig();
+        if (!cfg.enabled) {
+            return base;
+        }
+        return ChunkDistancePolicy.computeUploadSizeBudgetBytes(
+                base, cfg.fastChunkLoading, cfg.instantChunkLoading
+        );
+    }
+
     @Inject(method = "finalizeRenderLists", at = @At("TAIL"))
     private void randomfps$checkNewlyExposedCavities(Viewport viewport, CallbackInfo ci) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
@@ -215,7 +235,6 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
             if ((reachableNow & ~builtMask) != 0L) {
                 ext.randomfps$setBuiltCavityMask(~0L);
                 engine.removePartialCavitySection(key);
-                // Async non-blocking rebuild — never stalls the main render thread!
                 this.scheduleRebuild(sx, sy, sz, false);
             }
         }

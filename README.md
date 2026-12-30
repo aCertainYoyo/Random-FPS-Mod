@@ -22,10 +22,10 @@ A Fabric client-side performance mod for **Minecraft 1.21.11** with deep **Sodiu
    - Defers compiling and uploading GPU meshes for completely unreachable underground sections until they become visible.
    - Optional interior leaf-to-leaf culling in Fancy/Cutout graphics mode.
 
-5. **Fast Chunk Loading & Buried-Block Mesh Skip (`ChunkBuilderMixin`, `BlockRendererMixin`, `ChunkBuilderMeshingTaskMixin`)**
-   - **Zero main-thread chunk scanning**: Only O(palette) checks run on chunk load; mixed sections capture opaque bitsets for free in parallel on Sodium's worker threads with lazy cavity partitioning and a 64-shard striped `VoxelOcclusionGrid`.
-   - **Buried solid-block early-out**: Skips model lookup, lighting, and quad emission for solid full cubes surrounded on all 6 sides by solid full cubes (~1.5x–2.5x faster terrain meshing with zero visual change).
-   - **Faster worker scheduling & upload throughput**: Scales automatic chunk-builder worker threads, eliminates inter-frame worker queue starvation, and expands GPU upload duration budget so terrain streams in significantly faster than stock Sodium.
+5. **Instant Chunk Loading & Instant Out-of-Range Unloading (`ChunkBatchSizeCalculatorMixin`, `PlayerChunkSenderMixin`, `ClientLevelMixin`, `ClientChunkCacheMixin`, `ChunkMapMixin`, `ChunkBuilderMixin`, `RenderSectionManagerMixin`, `RenderSectionMixin`, `BlockRendererMixin`)**
+   - **Zero delivery & lighting stalls**: Uncaps client chunk batch requests (`64 chunks/tick`), eliminates vanilla's singleplayer negative-`batchQuota` chunk-sending stall, and drains `ClientLevel.lightUpdateQueue` completely every frame instead of trickling 10% per frame.
+   - **Instant pop-in & full-speed GPU streaming**: Scales chunk-builder workers, expands worker queue lookahead and GPU upload/staging budgets, enables full-distance immediate chunk presentation, disables slow chunk fade-in, and skips 6-neighbor buried solid cubes during meshing.
+   - **Instant out-of-render-distance unloading**: Immediately evicts chunks strictly outside render distance from `ClientChunkCache`, Sodium's `ChunkTracker`/`RenderSectionManager` (cancelling dead builds & freeing GPU VRAM immediately), `VoxelOcclusionGrid`, and singleplayer's `ChunkMap.unloadQueue`.
 
 6. **3-Tier Entity, Block Entity & Particle Occlusion Culling (`LevelExtractorMixin`, `SodiumWorldRendererMixin`, `QuadParticleGroupMixin`)**
    - **Tier 1 (O(1))**: Instant rejection if every section/cavity overlapped by an entity, block entity, or particle is unreachable (rejects 10,000+ mobs in a superflat cave in microseconds before `EntityRenderDispatcher` or state extraction runs).

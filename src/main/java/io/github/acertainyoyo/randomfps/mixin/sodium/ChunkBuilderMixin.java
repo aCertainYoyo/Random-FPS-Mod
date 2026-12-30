@@ -2,9 +2,9 @@ package io.github.acertainyoyo.randomfps.mixin.sodium;
 
 import io.github.acertainyoyo.randomfps.RandomFpsMod;
 import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
+import io.github.acertainyoyo.randomfps.occlusion.ChunkDistancePolicy;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.executor.ChunkBuilder;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
@@ -17,16 +17,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  *   <li>Scales automatic worker thread count higher on modern CPUs while leaving 2 cores free
  *       for the render thread and integrated server (only applies when Sodium's Chunk Builder
  *       Threads setting is left on Auto).</li>
- *   <li>Raises worker thread priority slightly (3 -&gt; 4) so the OS doesn't starve chunk meshing.</li>
- *   <li>Expands {@code getTotalRemainingDuration} queue lookahead so worker threads stay saturated
- *       between high-FPS frames instead of idling while chunks wait to load.</li>
+ *   <li>Raises worker thread priority (3 -&gt; 5 when Instant Chunk Loading is active) so the OS
+ *       doesn't starve chunk meshing during rapid movement.</li>
+ *   <li>Expands {@code getTotalRemainingDuration} queue lookahead so worker threads stay 100%
+ *       saturated across every frame while chunks are loading.</li>
  * </ol>
  */
 @Mixin(value = ChunkBuilder.class, remap = false)
 public abstract class ChunkBuilderMixin {
-    @Unique
-    private static final long RANDOMFPS$MIN_LOOKAHEAD_PER_THREAD_NANOS = 25_000_000L; // 25ms per worker
-
     @Inject(method = "getOptimalThreadCount", at = @At("HEAD"), cancellable = true)
     private static void randomfps$boostOptimalThreadCount(CallbackInfoReturnable<Integer> cir) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
@@ -48,21 +46,23 @@ public abstract class ChunkBuilderMixin {
     )
     private void randomfps$raiseWorkerPriority(Thread thread, int priority) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
-        int targetPriority = (cfg.enabled && cfg.fastChunkLoading)
-                ? Math.max(priority, Thread.NORM_PRIORITY - 1)
-                : priority;
+        int targetPriority = priority;
+        if (cfg.enabled && cfg.fastChunkLoading) {
+            targetPriority = cfg.instantChunkLoading
+                    ? Math.max(priority, Thread.NORM_PRIORITY)
+                    : Math.max(priority, Thread.NORM_PRIORITY - 1);
+        }
         thread.setPriority(targetPriority);
     }
 
     @ModifyVariable(method = "getTotalRemainingDuration", at = @At("HEAD"), argsOnly = true)
     private long randomfps$expandWorkerQueueLookahead(long frameDuration) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
-        if (!cfg.enabled || !cfg.fastChunkLoading || cfg.chunkLoadSpeedBoost <= 1) {
+        if (!cfg.enabled) {
             return frameDuration;
         }
-        return Math.max(
-                frameDuration * (long) cfg.chunkLoadSpeedBoost,
-                RANDOMFPS$MIN_LOOKAHEAD_PER_THREAD_NANOS
+        return ChunkDistancePolicy.computeWorkerLookaheadNanos(
+                frameDuration, cfg.fastChunkLoading, cfg.instantChunkLoading, cfg.chunkLoadSpeedBoost
         );
     }
 }
