@@ -23,6 +23,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -39,6 +40,16 @@ public abstract class SodiumWorldRendererMixin {
 
     @Shadow
     private RenderSectionManager renderSectionManager;
+
+    @Shadow
+    protected abstract void extractBlockEntity(
+            BlockEntity blockEntity,
+            PoseStack poseStack,
+            Camera camera,
+            float tickDelta,
+            Long2ObjectMap<SortedSet<BlockDestructionProgress>> blockBreakingProgressions,
+            LevelRenderState renderState
+    );
 
     @Inject(method = "setupTerrain", at = @At("HEAD"))
     private void randomfps$onSetupTerrain(
@@ -80,26 +91,35 @@ public abstract class SodiumWorldRendererMixin {
         RandomFpsMod.getEngine().resetWorld();
     }
 
-    @Inject(method = "extractBlockEntity", at = @At("HEAD"), cancellable = true)
+    /**
+     * Culls only non-global (culled) block entities (ordinal = 0 in {@code extractBlockEntities}),
+     * leaving global off-screen block entities (ordinal = 1, e.g. beacon beams) unculled.
+     */
+    @Redirect(
+            method = "extractBlockEntities",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/caffeinemc/mods/sodium/client/render/SodiumWorldRenderer;extractBlockEntity(Lnet/minecraft/world/level/block/entity/BlockEntity;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/Camera;FLit/unimi/dsi/fastutil/longs/Long2ObjectMap;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V",
+                    ordinal = 0
+            )
+    )
     private void randomfps$cullHiddenBlockEntity(
+            SodiumWorldRenderer instance,
             BlockEntity blockEntity,
             PoseStack poseStack,
             Camera camera,
             float tickDelta,
             Long2ObjectMap<SortedSet<BlockDestructionProgress>> blockBreakingProgressions,
-            LevelRenderState renderState,
-            boolean isGlobal,
-            CallbackInfo ci
+            LevelRenderState renderState
     ) {
-        // Leave global off-screen block entities (e.g. beacon beams, end gateways) unculled
-        if (isGlobal || blockEntity == null) {
-            return;
+        if (blockEntity != null) {
+            BlockPos pos = blockEntity.getBlockPos();
+            if (!RandomFpsMod.getEngine().isBlockEntityVisible(
+                    pos.getX(), pos.getY(), pos.getZ(), RandomFpsMod.getConfig())) {
+                return;
+            }
         }
-        BlockPos pos = blockEntity.getBlockPos();
-        if (!RandomFpsMod.getEngine().isBlockEntityVisible(
-                pos.getX(), pos.getY(), pos.getZ(), RandomFpsMod.getConfig())) {
-            ci.cancel();
-        }
+        this.extractBlockEntity(blockEntity, poseStack, camera, tickDelta, blockBreakingProgressions, renderState);
     }
 
     @Inject(method = "getDebugStrings", at = @At("RETURN"), cancellable = true)
