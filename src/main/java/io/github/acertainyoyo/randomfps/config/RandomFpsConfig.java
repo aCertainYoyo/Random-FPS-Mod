@@ -26,6 +26,8 @@ public final class RandomFpsConfig {
     public boolean sealedCavityMeshCulling = true;
     public boolean deferOccludedChunkBuilds = true;
     public boolean fastChunkLoading = true;
+    public boolean instantChunkLoading = true;
+    public boolean instantChunkUnloading = true;
     public boolean fastBuriedBlockSkip = true;
     public int chunkLoadSpeedBoost = 4;
     public boolean entityVoxelCulling = true;
