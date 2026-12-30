@@ -43,8 +43,6 @@ public abstract class LevelExtractorMixin {
             double camX,
             double camY,
             double camZ,
-            float partialTick,
-            long fadeInTimeMillis,
             CallbackInfoReturnable<Boolean> cir
     ) {
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
