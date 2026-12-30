@@ -17,9 +17,10 @@ public final class CullingStats {
             int blockEntitiesTested,
             int blockEntitiesCulled,
             int particlesTested,
-            int particlesCulled
+            int particlesCulled,
+            int chunksUnloaded
     ) {
-        public static final Snapshot EMPTY = new Snapshot(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        public static final Snapshot EMPTY = new Snapshot(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
         public int totalEntitiesCulled() {
             return this.entitiesCulledSection + this.entitiesCulledRaycast + this.entitiesCulledCache;
@@ -41,6 +42,7 @@ public final class CullingStats {
     private int blockEntitiesCulled;
     private int particlesTested;
     private int particlesCulled;
+    private int chunksUnloaded;
 
     public void finishFrameAndReset(int currentVisibleSections) {
         this.lastFrame = new Snapshot(
@@ -56,7 +58,8 @@ public final class CullingStats {
                 this.blockEntitiesTested,
                 this.blockEntitiesCulled,
                 this.particlesTested,
-                this.particlesCulled
+                this.particlesCulled,
+                this.chunksUnloaded
         );
         this.visibleSections = currentVisibleSections;
         this.deferredSectionBuilds = 0;
@@ -70,6 +73,7 @@ public final class CullingStats {
         this.blockEntitiesCulled = 0;
         this.particlesTested = 0;
         this.particlesCulled = 0;
+        this.chunksUnloaded = 0;
     }
 
     public Snapshot getLastFrame() {
@@ -119,6 +123,10 @@ public final class CullingStats {
 
     public void recordParticleCulled() {
         this.particlesCulled++;
+    }
+
+    public void recordChunksUnloaded(int count) {
+        this.chunksUnloaded += count;
     }
 
     public String formatF3Line(boolean enabled) {

@@ -4,12 +4,14 @@ import io.github.acertainyoyo.randomfps.RandomFpsMod;
 import io.github.acertainyoyo.randomfps.access.RenderSectionExt;
 import io.github.acertainyoyo.randomfps.access.RenderSectionManagerExt;
 import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
+import io.github.acertainyoyo.randomfps.occlusion.ChunkDistancePolicy;
 import io.github.acertainyoyo.randomfps.occlusion.CullingEngine;
 import io.github.acertainyoyo.randomfps.occlusion.SectionOcclusionData;
 import io.github.acertainyoyo.randomfps.occlusion.SectionScanner;
 import io.github.acertainyoyo.randomfps.occlusion.VisibleSectionTracker;
 import io.github.acertainyoyo.randomfps.occlusion.VoxelOcclusionGrid;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import net.caffeinemc.mods.sodium.client.gpu.arena.staging.StagingBuffer;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSectionManager;
 import net.caffeinemc.mods.sodium.client.render.chunk.storage.SectionStorage;
@@ -20,10 +22,10 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import org.joml.Vector3dc;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -39,6 +41,9 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     @Shadow
     @Final
     private SectionStorage renderSections;
+
+    @Shadow
+    private Vector3dc cameraPosition;
 
     @Shadow
     public abstract void scheduleRebuild(int x, int y, int z, boolean important);
@@ -151,9 +156,26 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     }
 
     /**
-     * Boosts Sodium's per-frame upload duration budget when Fast Chunk Loading is enabled
-     * (keeping Sodium's staging-buffer memory limit intact so VRAM stays bounded) so newly
-     * compiled chunks appear on screen much faster.
+     * Allows newly compiled sections anywhere within render distance (not just within 64 blocks)
+     * to patch straight into Sodium's active {@code SectionTree} on the exact frame they finish
+     * meshing. {@code SectionTree.patchMarkPresent} only patches sections already reachable in the
+     * occlusion tree, so occluded caves remain strictly culled.
+     */
+    @Inject(method = "isSectionImmediatePresentationCandidate", at = @At("HEAD"), cancellable = true)
+    private void randomfps$enableFullDistanceImmediatePresentation(
+            Viewport viewport,
+            RenderSection section,
+            CallbackInfoReturnable<Boolean> cir
+    ) {
+        RandomFpsConfig cfg = RandomFpsMod.getConfig();
+        if (cfg.enabled && cfg.fastChunkLoading && cfg.instantChunkLoading && this.cameraPosition != null) {
+            cir.setReturnValue(true);
+        }
+    }
+
+    /**
+     * Boosts Sodium's per-frame upload duration budget so newly compiled chunks submit and upload
+     * without artificial frame-budget stalls.
      */
     @Redirect(
             method = "updateChunks",
@@ -165,12 +187,35 @@ public abstract class RenderSectionManagerMixin implements RenderSectionManagerE
     private long randomfps$boostUploadDurationBudget(long frameFractionBudget, long minBudgetNanos) {
         long base = Math.max(frameFractionBudget, minBudgetNanos);
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
-        if (!cfg.enabled || !cfg.fastChunkLoading || cfg.chunkLoadSpeedBoost <= 1) {
+        if (!cfg.enabled) {
             return base;
         }
-        // Scale upload duration smoothly (e.g. 4x boost -> 2.5x upload time budget, capped at 50ms)
-        long scaled = (base * (2L + cfg.chunkLoadSpeedBoost)) / 3L;
-        return Math.min(scaled, 50_000_000L);
+        return ChunkDistancePolicy.computeUploadDurationBudgetNanos(
+                base, cfg.fastChunkLoading, cfg.instantChunkLoading, cfg.chunkLoadSpeedBoost
+        );
+    }
+
+    /**
+     * Expands Sodium's per-frame upload size limit in {@code updateChunks} when Instant Chunk
+     * Loading is active so large terrain bursts are not artificially cut off mid-load.
+     * {@code MappedStagingBuffer.enqueueCopy} safely falls back to direct GPU writes if needed.
+     */
+    @Redirect(
+            method = "updateChunks",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/caffeinemc/mods/sodium/client/gpu/arena/staging/StagingBuffer;getUploadSizeLimit(J)J"
+            )
+    )
+    private long randomfps$boostUploadSizeLimit(StagingBuffer stagingBuffer, long avgFrameDuration) {
+        long base = stagingBuffer.getUploadSizeLimit(avgFrameDuration);
+        RandomFpsConfig cfg = RandomFpsMod.getConfig();
+        if (!cfg.enabled) {
+            return base;
+        }
+        return ChunkDistancePolicy.computeUploadSizeBudgetBytes(
+                base, cfg.fastChunkLoading, cfg.instantChunkLoading
+        );
     }
 
     /**
