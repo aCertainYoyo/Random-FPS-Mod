@@ -12,6 +12,7 @@ import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.debug.DebugFact;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.BlockDestructionProgress;
@@ -24,12 +25,10 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
 import java.util.SortedSet;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 @Mixin(value = SodiumWorldRenderer.class, remap = false)
 public abstract class SodiumWorldRendererMixin {
@@ -102,11 +101,13 @@ public abstract class SodiumWorldRendererMixin {
         }
     }
 
-    @Inject(method = "getDebugStrings", at = @At("RETURN"), cancellable = true)
-    private void randomfps$appendDebugStrings(boolean detailed, CallbackInfoReturnable<Collection<String>> cir) {
-        Collection<String> original = cir.getReturnValue();
-        List<String> extended = original != null ? new ArrayList<>(original) : new ArrayList<>(1);
-        extended.add(RandomFpsMod.getEngine().getStats().formatF3Line(RandomFpsMod.getConfig().enabled));
-        cir.setReturnValue(extended);
+    @Inject(method = "getDebugStrings", at = @At("TAIL"))
+    private void randomfps$appendDebugStrings(
+            boolean detailed,
+            BiConsumer<String, Consumer<DebugFact>> consumer,
+            CallbackInfo ci
+    ) {
+        consumer.accept("Random FPS", fact ->
+                fact.value(RandomFpsMod.getEngine().getStats().formatF3Line(RandomFpsMod.getConfig().enabled)));
     }
 }
