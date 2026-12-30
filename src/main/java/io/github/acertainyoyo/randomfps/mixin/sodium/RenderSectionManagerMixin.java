@@ -2,6 +2,7 @@ package io.github.acertainyoyo.randomfps.mixin.sodium;
 
 import io.github.acertainyoyo.randomfps.RandomFpsMod;
 import io.github.acertainyoyo.randomfps.access.RenderSectionExt;
+import io.github.acertainyoyo.randomfps.access.RenderSectionManagerExt;
 import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
 import io.github.acertainyoyo.randomfps.occlusion.CullingEngine;
 import io.github.acertainyoyo.randomfps.occlusion.SectionOcclusionData;
@@ -11,8 +12,6 @@ import io.github.acertainyoyo.randomfps.occlusion.VoxelOcclusionGrid;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSection;
 import net.caffeinemc.mods.sodium.client.render.chunk.RenderSectionManager;
-import net.caffeinemc.mods.sodium.client.render.chunk.compile.estimation.UploadResourceBudget;
-import net.caffeinemc.mods.sodium.client.render.chunk.compile.executor.ChunkJobCollector;
 import net.caffeinemc.mods.sodium.client.render.chunk.storage.SectionStorage;
 import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
@@ -24,13 +23,15 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = RenderSectionManager.class, remap = false)
-public abstract class RenderSectionManagerMixin {
+public abstract class RenderSectionManagerMixin implements RenderSectionManagerExt {
     @Shadow
     @Final
     private ClientLevel level;
@@ -42,18 +43,15 @@ public abstract class RenderSectionManagerMixin {
     @Shadow
     public abstract void scheduleRebuild(int x, int y, int z, boolean important);
 
+    /**
+     * Zero-stutter section registration:
+     * Runs ONLY the ~30ns palette check ({@code ALL_AIR} / {@code ALL_SOLID}) on the main thread.
+     * Mixed sections are only scanned on the main thread if they are inside the camera's immediate
+     * 3x3x3 neighborhood (&lt;=27 sections); all other mixed sections are populated FOR FREE on
+     * Sodium's parallel {@code ChunkBuilder} worker threads!
+     */
     @Inject(method = "onSectionAdded", at = @At("TAIL"))
     private void randomfps$onSectionAdded(int x, int y, int z, CallbackInfo ci) {
-        randomfps$rescanSection(x, y, z);
-    }
-
-    @Inject(method = "scheduleRebuild", at = @At("HEAD"))
-    private void randomfps$onScheduleRebuild(int x, int y, int z, boolean important, CallbackInfo ci) {
-        randomfps$rescanSection(x, y, z);
-    }
-
-    @org.spongepowered.asm.mixin.Unique
-    private void randomfps$rescanSection(int x, int y, int z) {
         if (this.level == null) {
             return;
         }
@@ -66,8 +64,60 @@ public abstract class RenderSectionManagerMixin {
         if (sectionIdx < 0 || sectionIdx >= sections.length) {
             return;
         }
-        SectionOcclusionData data = SectionScanner.scan(sections[sectionIdx]);
-        RandomFpsMod.getEngine().getGrid().putSection(x, y, z, data);
+
+        LevelChunkSection chunkSection = sections[sectionIdx];
+        SectionOcclusionData fast = SectionScanner.scanPaletteFastOnly(chunkSection);
+        CullingEngine engine = RandomFpsMod.getEngine();
+        if (fast != null) {
+            engine.getGrid().putSection(x, y, z, fast);
+            return;
+        }
+
+        // Mixed section: only scan synchronously if right around the camera (<= 27 sections).
+        // Everything else is filled in parallel by ChunkBuilderMeshingTaskMixin!
+        if (Math.abs(x - engine.getCamSectionX()) <= 1
+                && Math.abs(y - engine.getCamSectionY()) <= 1
+                && Math.abs(z - engine.getCamSectionZ()) <= 1) {
+            engine.getGrid().putSection(x, y, z, SectionScanner.scan(chunkSection));
+        }
+    }
+
+    @Override
+    public void randomfps$ensureCameraNeighborhoodScanned(int camSX, int camSY, int camSZ) {
+        if (this.level == null) {
+            return;
+        }
+        VoxelOcclusionGrid grid = RandomFpsMod.getEngine().getGrid();
+        int minSY = this.level.getMinSectionY();
+        int maxSY = this.level.getMaxSectionY();
+
+        for (int dx = -1; dx <= 1; dx++) {
+            int sx = camSX + dx;
+            for (int dz = -1; dz <= 1; dz++) {
+                int sz = camSZ + dz;
+                LevelChunk chunk = null;
+                for (int dy = -1; dy <= 1; dy++) {
+                    int sy = camSY + dy;
+                    if (sy < minSY || sy > maxSY) {
+                        continue;
+                    }
+                    if (grid.getSection(sx, sy, sz) != null) {
+                        continue;
+                    }
+                    if (chunk == null) {
+                        chunk = this.level.getChunkSource().getChunk(sx, sz, ChunkStatus.FULL, false);
+                        if (chunk == null) {
+                            break;
+                        }
+                    }
+                    int sectionIdx = this.level.getSectionIndexFromSectionY(sy);
+                    LevelChunkSection[] sections = chunk.getSections();
+                    if (sectionIdx >= 0 && sectionIdx < sections.length) {
+                        grid.putSection(sx, sy, sz, SectionScanner.scan(sections[sectionIdx]));
+                    }
+                }
+            }
+        }
     }
 
     @Inject(method = "onSectionRemoved", at = @At("HEAD"))
@@ -84,12 +134,8 @@ public abstract class RenderSectionManagerMixin {
 
     /**
      * Fixes Sodium's empty-section entity visibility leak:
-     * Sodium's {@code SectionTree.isBoxVisible} calls {@code isSectionEmpty} when a section is not
-     * in the render tree, assuming empty sections are always visible. That causes every mob inside
-     * a large hollow underground cave (whose middle sections contain only air) to pass visibility!
-     *
-     * <p>By consulting {@link VisibleSectionTracker}, empty sections in the open sky stay visible,
-     * while empty sections sealed inside underground caves return {@code false} in O(1).
+     * Empty sky sections visited by {@code OcclusionCuller} remain visible, while empty sections
+     * inside sealed hollow underground caves return {@code false} in O(1).
      */
     @Inject(method = "isSectionEmpty", at = @At("HEAD"), cancellable = true)
     private void randomfps$fixEmptySectionEntityLeak(int x, int y, int z, CallbackInfoReturnable<Boolean> cir) {
@@ -105,50 +151,31 @@ public abstract class RenderSectionManagerMixin {
     }
 
     /**
-     * Defers meshing/uploading completely unreachable underground chunk sections so sealed caves
-     * don't burn CPU meshing time or VRAM until they actually become visible.
+     * Boosts Sodium's per-frame upload duration budget when Fast Chunk Loading is enabled
+     * (keeping Sodium's staging-buffer memory limit intact so VRAM stays bounded) so newly
+     * compiled chunks appear on screen much faster.
      */
-    @Inject(
-            method = "submitSectionTask(Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/executor/ChunkJobCollector;Lnet/caffeinemc/mods/sodium/client/render/chunk/RenderSection;Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/estimation/UploadResourceBudget;)V",
-            at = @At("HEAD"),
-            cancellable = true
+    @Redirect(
+            method = "updateChunks",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Ljava/lang/Math;max(JJ)J"
+            )
     )
-    private void randomfps$deferOccludedSectionBuild(
-            ChunkJobCollector collector,
-            RenderSection section,
-            UploadResourceBudget budget,
-            CallbackInfo ci
-    ) {
+    private long randomfps$boostUploadDurationBudget(long frameFractionBudget, long minBudgetNanos) {
+        long base = Math.max(frameFractionBudget, minBudgetNanos);
         RandomFpsConfig cfg = RandomFpsMod.getConfig();
-        CullingEngine engine = RandomFpsMod.getEngine();
-        if (!cfg.enabled || !cfg.deferOccludedChunkBuilds || engine.isSpectatorRelaxed()) {
-            return;
+        if (!cfg.enabled || !cfg.fastChunkLoading || cfg.chunkLoadSpeedBoost <= 1) {
+            return base;
         }
-        VisibleSectionTracker.Snapshot snap = engine.getVisibleSections().getSnapshot();
-        if (!snap.isValid()) {
-            return;
-        }
-        int sx = section.getChunkX();
-        int sy = section.getChunkY();
-        int sz = section.getChunkZ();
-
-        // Always allow sections within Chebyshev distance 1 of camera section for instant responsiveness
-        if (Math.abs(sx - snap.getOriginX()) <= 1
-                && Math.abs(sy - snap.getOriginY()) <= 1
-                && Math.abs(sz - snap.getOriginZ()) <= 1) {
-            return;
-        }
-
-        if (!snap.isSectionReachable(sx, sy, sz)) {
-            engine.getStats().recordDeferredBuild();
-            ci.cancel();
-        }
+        // Scale upload duration smoothly (e.g. 4x boost -> 2.5x upload time budget, capped at 50ms)
+        long scaled = (base * (2L + cfg.chunkLoadSpeedBoost)) / 3L;
+        return Math.min(scaled, 50_000_000L);
     }
 
     /**
-     * Checks sections whose sealed underground cavities were skipped during meshing.
-     * The instant any previously skipped cavity becomes reachable (e.g., player digs through
-     * the surface or discovers a cave mouth), schedules an urgent rebuild.
+     * Checks sections whose floor-sealed underground cavities were skipped during meshing.
+     * Schedules a non-blocking async rebuild if a skipped cavity ever becomes reachable.
      */
     @Inject(method = "finalizeRenderLists", at = @At("TAIL"))
     private void randomfps$checkNewlyExposedCavities(
@@ -200,7 +227,8 @@ public abstract class RenderSectionManagerMixin {
             if ((reachableNow & ~builtMask) != 0L) {
                 ext.randomfps$setBuiltCavityMask(~0L);
                 engine.removePartialCavitySection(key);
-                this.scheduleRebuild(sx, sy, sz, true);
+                // Async non-blocking rebuild — never stalls the main render thread!
+                this.scheduleRebuild(sx, sy, sz, false);
             }
         }
     }

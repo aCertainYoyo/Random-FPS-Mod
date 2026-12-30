@@ -16,6 +16,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.compile.ChunkBuildOutput;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.pipeline.FluidRenderer;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderMeshingTask;
 import net.caffeinemc.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderTask;
+import net.caffeinemc.mods.sodium.client.render.chunk.occlusion.DirectionalVisGraph;
 import net.caffeinemc.mods.sodium.client.render.chunk.translucent_sorting.TranslucentGeometryCollector;
 import net.caffeinemc.mods.sodium.client.util.task.CancellationToken;
 import net.caffeinemc.mods.sodium.client.world.LevelSlice;
@@ -65,16 +66,15 @@ public abstract class ChunkBuilderMeshingTaskMixin extends ChunkBuilderTask<Chun
                 && cfg.sealedCavityMeshCulling
                 && !engine.isSpectatorRelaxed()
                 && sectionData != null
-                && !sectionData.isAllAir();
+                && sectionData.getOpaqueCount() >= 6
+                && !sectionData.isAllSolid();
 
         long reachableCavityMask = ~0L;
-        if (filterCavities) {
+        if (filterCavities && sectionData.hasSolidHorizontalLayer()) {
             VisibleSectionTracker.Snapshot snap = engine.getVisibleSections().getSnapshot();
             if (snap.isValid() && snap.isSectionReachable(sx, sy, sz)) {
                 reachableCavityMask = snap.getReachableCavityMask(grid, sx, sy, sz);
             }
-            // If snapshot isn't valid yet or this section wasn't in the current visible graph,
-            // keep reachableCavityMask = ~0L so ONLY 100%-enclosed internal bubbles are skipped.
         }
 
         MeshingThreadContext ctx = MeshingThreadContext.get();
@@ -90,6 +90,25 @@ public abstract class ChunkBuilderMeshingTaskMixin extends ChunkBuilderTask<Chun
         if (this.renderContext != null && !this.renderContext.getRenderers().isEmpty()) {
             ctx.getFaceBoundsBuilder().markFullSection();
         }
+    }
+
+    /**
+     * Captures solid opaque voxels FOR FREE on Sodium's multi-threaded chunk builder workers
+     * instead of scanning 4,096 blocks synchronously on the main render thread!
+     */
+    @Redirect(
+            method = "execute(Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildContext;Lnet/caffeinemc/mods/sodium/client/util/task/CancellationToken;)Lnet/caffeinemc/mods/sodium/client/render/chunk/compile/ChunkBuildOutput;",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/occlusion/DirectionalVisGraph;setOpaque(III)V"
+            )
+    )
+    private void randomfps$captureOpaqueVoxelOnWorker(DirectionalVisGraph visGraph, int lx, int ly, int lz) {
+        MeshingThreadContext ctx = MeshingThreadContext.get();
+        if (ctx.isActive()) {
+            ctx.recordOpaqueVoxel(lx, ly, lz);
+        }
+        visGraph.setOpaque(lx, ly, lz);
     }
 
     @Redirect(
@@ -133,19 +152,25 @@ public abstract class ChunkBuilderMeshingTaskMixin extends ChunkBuilderTask<Chun
         }
         SectionFaceBounds bounds = ctx.finishFaceBounds();
         long builtCavityMask = ctx.getBuiltCavityMask();
+        boolean completed = cir.getReturnValue() != null;
+        SectionOcclusionData builtOpaqueData = completed ? ctx.finishOpaqueData() : null;
         ctx.end();
 
-        if (cir.getReturnValue() != null) {
+        if (completed) {
+            int sx = this.section.getChunkX();
+            int sy = this.section.getChunkY();
+            int sz = this.section.getChunkZ();
+
+            CullingEngine engine = RandomFpsMod.getEngine();
+            // Publish compact lazy opaque bitset into 64-shard grid (~50 ns, zero BFS!)
+            engine.getGrid().putSection(sx, sy, sz, builtOpaqueData);
+
             RenderSectionExt ext = (RenderSectionExt) (Object) this.section;
             ext.randomfps$setFaceBounds(bounds);
             ext.randomfps$setBuiltCavityMask(builtCavityMask);
 
-            long key = VoxelOcclusionGrid.packSectionKey(
-                    this.section.getChunkX(),
-                    this.section.getChunkY(),
-                    this.section.getChunkZ()
-            );
-            RandomFpsMod.getEngine().recordPartialCavitySection(key, builtCavityMask);
+            long key = VoxelOcclusionGrid.packSectionKey(sx, sy, sz);
+            engine.recordPartialCavitySection(key, builtCavityMask);
         }
     }
 }

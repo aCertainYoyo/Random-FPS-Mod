@@ -65,4 +65,24 @@ class MeshingThreadContextTest {
             ctx.end();
         }
     }
+
+    @Test
+    void capturesOpaqueBitsetOnWorkerThreadForFree() {
+        MeshingThreadContext ctx = MeshingThreadContext.get();
+        ctx.begin(0, 64, 0, null, ~0L, false);
+        try {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    ctx.recordOpaqueVoxel(x, 0, z);
+                }
+            }
+            SectionOcclusionData captured = ctx.finishOpaqueData();
+            assertEquals(256, captured.getOpaqueCount());
+            assertTrue(captured.isLayerSolid(0));
+            assertFalse(captured.isCavityPartitionComputed(), "Worker-captured data must remain lazy");
+            assertEquals(0, captured.computeCameraOutgoingMask(8.5, 2.62, 8.5, 0.18) & SectionOcclusionData.MASK_DOWN);
+        } finally {
+            ctx.end();
+        }
+    }
 }

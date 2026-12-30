@@ -5,17 +5,23 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.concurrent.locks.StampedLock;
 
 /**
- * Thread-safe world-wide store of compact per-section voxel opacity & cavity data.
+ * 64-shard striped thread-safe store of compact per-section voxel opacity &amp; lazy cavity data.
  *
- * <p>Uses {@link StampedLock} with optimistic reads on hot paths (render thread, entity extraction,
- * async Sodium {@code CullTask}, and chunk meshing workers) and copy-on-replace immutable
- * {@link SectionOcclusionData} snapshots.
+ * <p>Sharding eliminates lock contention across Sodium's multi-threaded {@code ChunkBuilder}
+ * worker pool, async {@code CullTask}, and main render thread during rapid chunk loading.
  */
 public final class VoxelOcclusionGrid {
     public static final int ALL_NEARBY_27 = (1 << 27) - 1;
+    private static final int SHARD_COUNT = 64;
+    private static final int SHARD_MASK = SHARD_COUNT - 1;
 
-    private final StampedLock lock = new StampedLock();
-    private final Long2ObjectOpenHashMap<SectionOcclusionData> sections = new Long2ObjectOpenHashMap<>(4096);
+    private final Shard[] shards = new Shard[SHARD_COUNT];
+
+    public VoxelOcclusionGrid() {
+        for (int i = 0; i < SHARD_COUNT; i++) {
+            this.shards[i] = new Shard();
+        }
+    }
 
     /**
      * Packs section coordinates identically to Minecraft's {@code SectionPos.asLong(x, y, z)}:
@@ -41,102 +47,65 @@ public final class VoxelOcclusionGrid {
         return (int) (key << 22 >> 42);
     }
 
+    private Shard shardFor(long key) {
+        long h = key * 0x9E3779B97F4A7C15L;
+        return this.shards[(int) ((h ^ (h >>> 32)) & SHARD_MASK)];
+    }
+
     public SectionOcclusionData getSection(int sx, int sy, int sz) {
         return getSectionByKey(packSectionKey(sx, sy, sz));
     }
 
     public SectionOcclusionData getSectionByKey(long key) {
-        long stamp = this.lock.tryOptimisticRead();
-        if (stamp != 0L) {
-            try {
-                SectionOcclusionData data = this.sections.get(key);
-                if (this.lock.validate(stamp)) {
-                    return data;
-                }
-            } catch (ArrayIndexOutOfBoundsException ignored) {
-                // Concurrent rehash during optimistic read; fall through to read lock.
-            }
-        }
-        stamp = this.lock.readLock();
-        try {
-            return this.sections.get(key);
-        } finally {
-            this.lock.unlockRead(stamp);
-        }
+        return shardFor(key).get(key);
     }
 
     public void putSection(int sx, int sy, int sz, SectionOcclusionData data) {
         long key = packSectionKey(sx, sy, sz);
-        long stamp = this.lock.writeLock();
-        try {
-            this.sections.put(key, data);
-        } finally {
-            this.lock.unlockWrite(stamp);
-        }
+        shardFor(key).put(key, data);
     }
 
     public void removeSection(int sx, int sy, int sz) {
         long key = packSectionKey(sx, sy, sz);
-        long stamp = this.lock.writeLock();
-        try {
-            this.sections.remove(key);
-        } finally {
-            this.lock.unlockWrite(stamp);
-        }
+        shardFor(key).remove(key);
     }
 
     public void clear() {
-        long stamp = this.lock.writeLock();
-        try {
-            this.sections.clear();
-        } finally {
-            this.lock.unlockWrite(stamp);
+        for (Shard shard : this.shards) {
+            shard.clear();
         }
     }
 
     public int size() {
-        long stamp = this.lock.readLock();
-        try {
-            return this.sections.size();
-        } finally {
-            this.lock.unlockRead(stamp);
+        int total = 0;
+        for (Shard shard : this.shards) {
+            total += shard.size();
         }
+        return total;
     }
 
     /**
-     * Updates a single block's opacity in O(1) section lookup + single-section cavity refresh.
+     * Updates a single block's opacity in O(1) (~50 ns, zero eager BFS).
      *
      * @return {@code true} if the block's opacity actually changed.
      */
     public boolean updateBlock(int wx, int wy, int wz, boolean opaque) {
-        int sx = wx >> 4;
-        int sy = wy >> 4;
-        int sz = wz >> 4;
-        long key = packSectionKey(sx, sy, sz);
+        long key = packSectionKey(wx >> 4, wy >> 4, wz >> 4);
+        return shardFor(key).updateBlock(key, wx & 15, wy & 15, wz & 15, opaque, false);
+    }
 
-        long stamp = this.lock.writeLock();
-        try {
-            SectionOcclusionData current = this.sections.get(key);
-            if (current == null) {
-                if (!opaque) {
-                    return false;
-                }
-                current = SectionOcclusionData.ALL_AIR;
-            }
-            SectionOcclusionData updated = current.withBlockUpdated(wx & 15, wy & 15, wz & 15, opaque);
-            if (updated == current) {
-                return false;
-            }
-            this.sections.put(key, updated);
-            return true;
-        } finally {
-            this.lock.unlockWrite(stamp);
-        }
+    /**
+     * Updates a single block ONLY if its section is already tracked in the grid (avoids
+     * creating partial entries for distant un-meshed sections during chunk loading).
+     */
+    public boolean updateBlockIfPresent(int wx, int wy, int wz, boolean opaque) {
+        long key = packSectionKey(wx >> 4, wy >> 4, wz >> 4);
+        return shardFor(key).updateBlock(key, wx & 15, wy & 15, wz & 15, opaque, true);
     }
 
     /**
      * Returns whether the world block {@code (wx, wy, wz)} is a full opaque occluder.
-     * Unloaded sections conservatively return {@code false}.
+     * Unloaded/unscanned sections conservatively return {@code false}.
      */
     public boolean isOpaque(int wx, int wy, int wz) {
         SectionOcclusionData data = getSection(wx >> 4, wy >> 4, wz >> 4);
@@ -145,8 +114,7 @@ public final class VoxelOcclusionGrid {
 
     /**
      * Computes the exact 6-bit outgoing {@code GraphDirection} face mask for the camera's
-     * origin section. Returns {@code SectionOcclusionData.MASK_ALL} if the section is unloaded
-     * or the camera is inside a solid block (conservative fallback).
+     * origin section. Returns {@code SectionOcclusionData.MASK_ALL} if unloaded or embedded.
      */
     public int computeCameraOriginOutgoingMask(double camX, double camY, double camZ, double probeMargin) {
         int sx = ((int) Math.floor(camX)) >> 4;
@@ -188,14 +156,6 @@ public final class VoxelOcclusionGrid {
     /**
      * Computes a 27-bit reachability mask for the 3x3x3 section cube centered at the camera's
      * origin section {@code (cx, cy, cz)}.
-     *
-     * <p>A neighbor section is marked reachable iff a continuous path of non-opaque voxels
-     * starting from the camera's exact air cavity reaches the boundary face adjacent to that
-     * neighbor. Crucially, a neighbor whose shared boundary row is solid (e.g., the top grass
-     * row at {@code y = 63} of section {@code cy - 1} when standing at {@code y = 64}) IS still
-     * marked reachable so the surface floor renders — whereas if the solid floor is at
-     * {@code y = 64} (inside {@code cy}), the camera cavity never reaches {@code cy}'s DOWN face
-     * and ALL 9 underground sections at {@code dy = -1} are excluded!
      */
     public int computeNearbyReachabilityMask(double camX, double camY, double camZ, double probeMargin) {
         int cx = ((int) Math.floor(camX)) >> 4;
@@ -212,7 +172,6 @@ public final class VoxelOcclusionGrid {
         double localZ = camZ - (cz << 4);
         int originOut = origin.computeCameraOutgoingMask(localX, localY, localZ, probeMargin);
         if (originOut < 0) {
-            // Camera is embedded inside solid blocks (e.g., suffocating/spectator): stay conservative.
             return ALL_NEARBY_27;
         }
 
@@ -220,13 +179,11 @@ public final class VoxelOcclusionGrid {
         int reachable = 1 << nearbyBitIndex(0, 0, 0);
         incomingMask[nearbyBitIndex(0, 0, 0)] = SectionOcclusionData.MASK_ALL;
 
-        // Pass 1: 6 face-adjacent neighbors of origin (Manhattan distance 1)
         final int[] dirDx = {0, 0, 0, 0, -1, 1};
         final int[] dirDy = {-1, 1, 0, 0, 0, 0};
         final int[] dirDz = {0, 0, -1, 1, 0, 0};
 
-        int[] outFaceCache = new int[27];
-
+        // Pass 1: 6 face-adjacent neighbors of origin (Manhattan distance 1)
         for (int dir = 0; dir < 6; dir++) {
             if ((originOut & (1 << dir)) != 0) {
                 int dx = dirDx[dir];
@@ -234,13 +191,11 @@ public final class VoxelOcclusionGrid {
                 int dz = dirDz[dir];
                 int idx = nearbyBitIndex(dx, dy, dz);
                 reachable |= (1 << idx);
-                int entryFace = 1 << SectionOcclusionData.oppositeDirection(dir);
-                incomingMask[idx] |= entryFace;
+                incomingMask[idx] |= (1 << SectionOcclusionData.oppositeDirection(dir));
             }
         }
 
-        // Pass 2: 12 edge-adjacent neighbors (Manhattan distance 2) propagated strictly outward
-        // from reachable distance-1 face neighbors through open cavities.
+        // Pass 2: 12 edge-adjacent neighbors (Manhattan distance 2)
         for (int dir = 0; dir < 6; dir++) {
             int dx = dirDx[dir];
             int dy = dirDy[dir];
@@ -251,7 +206,6 @@ public final class VoxelOcclusionGrid {
                 continue;
             }
             int outgoing = getSectionOutgoingMask(cx + dx, cy + dy, cz + dz, entry);
-            outFaceCache[idx] = outgoing;
             if (outgoing == 0) {
                 continue;
             }
@@ -275,8 +229,7 @@ public final class VoxelOcclusionGrid {
             }
         }
 
-        // Pass 3: 8 corner-adjacent neighbors (Manhattan distance 3) propagated strictly outward
-        // from reachable distance-2 edge neighbors.
+        // Pass 3: 8 corner-adjacent neighbors (Manhattan distance 3)
         for (int dy = -1; dy <= 1; dy++) {
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dx = -1; dx <= 1; dx++) {
@@ -316,5 +269,87 @@ public final class VoxelOcclusionGrid {
             return SectionOcclusionData.MASK_ALL;
         }
         return data.getOutgoingFacesFromEntryFace(entryFaceMask);
+    }
+
+    private static final class Shard {
+        private final StampedLock lock = new StampedLock();
+        private final Long2ObjectOpenHashMap<SectionOcclusionData> map = new Long2ObjectOpenHashMap<>(64);
+
+        SectionOcclusionData get(long key) {
+            long stamp = this.lock.tryOptimisticRead();
+            if (stamp != 0L) {
+                try {
+                    SectionOcclusionData data = this.map.get(key);
+                    if (this.lock.validate(stamp)) {
+                        return data;
+                    }
+                } catch (ArrayIndexOutOfBoundsException ignored) {
+                    // Concurrent rehash during optimistic read; fall through to read lock.
+                }
+            }
+            stamp = this.lock.readLock();
+            try {
+                return this.map.get(key);
+            } finally {
+                this.lock.unlockRead(stamp);
+            }
+        }
+
+        void put(long key, SectionOcclusionData data) {
+            long stamp = this.lock.writeLock();
+            try {
+                this.map.put(key, data);
+            } finally {
+                this.lock.unlockWrite(stamp);
+            }
+        }
+
+        void remove(long key) {
+            long stamp = this.lock.writeLock();
+            try {
+                this.map.remove(key);
+            } finally {
+                this.lock.unlockWrite(stamp);
+            }
+        }
+
+        void clear() {
+            long stamp = this.lock.writeLock();
+            try {
+                this.map.clear();
+            } finally {
+                this.lock.unlockWrite(stamp);
+            }
+        }
+
+        int size() {
+            long stamp = this.lock.readLock();
+            try {
+                return this.map.size();
+            } finally {
+                this.lock.unlockRead(stamp);
+            }
+        }
+
+        boolean updateBlock(long key, int lx, int ly, int lz, boolean opaque, boolean onlyIfPresent) {
+            long stamp = this.lock.writeLock();
+            try {
+                SectionOcclusionData current = this.map.get(key);
+                if (current == null) {
+                    if (onlyIfPresent || !opaque) {
+                        return false;
+                    }
+                    current = SectionOcclusionData.ALL_AIR;
+                }
+                SectionOcclusionData updated = current.withBlockUpdated(lx, ly, lz, opaque);
+                if (updated == current) {
+                    return false;
+                }
+                this.map.put(key, updated);
+                return true;
+            } finally {
+                this.lock.unlockWrite(stamp);
+            }
+        }
     }
 }

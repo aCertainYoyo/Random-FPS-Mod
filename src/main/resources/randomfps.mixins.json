@@ -12,6 +12,7 @@
     "sodium.AbstractBlockRenderContextMixin",
     "sodium.BlockRendererMixin",
     "sodium.ChunkBuilderMeshingTaskMixin",
+    "sodium.ChunkBuilderMixin",
     "sodium.DefaultChunkRendererMixin",
     "sodium.OcclusionCullerMixin",
     "sodium.RenderRegionMixin",

@@ -115,4 +115,46 @@ class SectionOcclusionDataTest {
     void cameraEmbeddedInsideSolidRockFallsBackConservatively() {
         assertEquals(-1, SectionOcclusionData.ALL_SOLID.computeCameraOutgoingMask(8.5, 8.5, 8.5, 0.18));
     }
+
+    @Test
+    void mixedSectionsDeferCavityBfsLazilyAndInsertRapidlyIntoShardedGrid() {
+        long[] bits = emptyBits();
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                setSolid(bits, x, 3, z);
+            }
+        }
+        int solidCount = countBits(bits);
+
+        SectionOcclusionData lazy = SectionOcclusionData.fromOpaqueBits(bits, solidCount);
+        assertFalse(lazy.isCavityPartitionComputed(), "Mixed section must NOT run eager 4096-voxel BFS on construction");
+        assertTrue(lazy.hasSolidHorizontalLayer());
+        assertTrue(lazy.isOpaque(8, 3, 8));
+        assertFalse(lazy.isCavityPartitionComputed(), "Bitset opacity queries must NOT trigger BFS");
+
+        // Trigger lazy cavity partition on demand
+        assertTrue(lazy.hasMultipleCavities());
+        assertTrue(lazy.isCavityPartitionComputed());
+
+        // Stress test: building & inserting 5,000 mixed sections into 64-shard grid must take only a few ms!
+        VoxelOcclusionGrid grid = new VoxelOcclusionGrid();
+        long start = System.nanoTime();
+        for (int i = 0; i < 5_000; i++) {
+            grid.putSection(i & 63, (i >> 6) & 15, (i >> 10) & 63, SectionOcclusionData.fromOpaqueBits(bits, solidCount));
+        }
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+        assertEquals(5_000, grid.size());
+        assertTrue(elapsedMs < 200, "5,000 lazy section builds + grid inserts should be ultra-fast, took " + elapsedMs + "ms");
+    }
+
+    @Test
+    void sparseSectionsUnderSixOpaqueBlocksNeverRunBfs() {
+        long[] bits = emptyBits();
+        setSolid(bits, 1, 1, 1);
+        setSolid(bits, 5, 5, 5);
+        setSolid(bits, 10, 10, 10);
+        SectionOcclusionData sparse = SectionOcclusionData.fromOpaqueBits(bits, 3);
+        assertFalse(sparse.hasMultipleCavities());
+        assertEquals(SectionOcclusionData.MASK_ALL, sparse.computeCameraOutgoingMask(8.5, 8.5, 8.5, 0.18));
+    }
 }

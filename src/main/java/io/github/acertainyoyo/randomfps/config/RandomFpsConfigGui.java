@@ -80,6 +80,40 @@ public final class RandomFpsConfigGui implements ConfigEntryPoint {
         );
 
         page.addOption(
+                builder.createBooleanOption(id("fast_chunk_loading"))
+                        .setName(Component.translatable("randomfps.options.fast_chunk_loading.name"))
+                        .setTooltip(Component.translatable("randomfps.options.fast_chunk_loading.tooltip"))
+                        .setDefaultValue(true)
+                        .setImpact(OptionImpact.HIGH)
+                        .setBinding(v -> config.fastChunkLoading = v, () -> config.fastChunkLoading)
+                        .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
+                        .setStorageHandler(save)
+        );
+
+        page.addOption(
+                builder.createBooleanOption(id("fast_buried_block_skip"))
+                        .setName(Component.translatable("randomfps.options.fast_buried_block_skip.name"))
+                        .setTooltip(Component.translatable("randomfps.options.fast_buried_block_skip.tooltip"))
+                        .setDefaultValue(true)
+                        .setImpact(OptionImpact.HIGH)
+                        .setBinding(v -> config.fastBuriedBlockSkip = v, () -> config.fastBuriedBlockSkip)
+                        .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
+                        .setStorageHandler(save)
+        );
+
+        page.addOption(
+                builder.createIntegerOption(id("chunk_load_speed_boost"))
+                        .setName(Component.translatable("randomfps.options.chunk_load_speed_boost.name"))
+                        .setTooltip(Component.translatable("randomfps.options.chunk_load_speed_boost.tooltip"))
+                        .setDefaultValue(4)
+                        .setRange(1, 8, 1)
+                        .setValueFormatter(v -> Component.literal(v + "x"))
+                        .setImpact(OptionImpact.HIGH)
+                        .setBinding(v -> config.chunkLoadSpeedBoost = v, () -> config.chunkLoadSpeedBoost)
+                        .setStorageHandler(save)
+        );
+
+        page.addOption(
                 builder.createBooleanOption(id("defer_occluded_builds"))
                         .setName(Component.translatable("randomfps.options.defer_occluded_builds.name"))
                         .setTooltip(Component.translatable("randomfps.options.defer_occluded_builds.tooltip"))

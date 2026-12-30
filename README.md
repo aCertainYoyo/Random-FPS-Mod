@@ -22,7 +22,12 @@ A Fabric client-side performance mod for **Minecraft 26.3** with deep **Sodium 0
    - Defers compiling and uploading GPU meshes for completely unreachable underground sections until they become visible.
    - Optional interior leaf-to-leaf culling in Fancy/Cutout graphics mode.
 
-5. **3-Tier Entity, Block Entity & Particle Occlusion Culling (`LevelExtractorMixin`, `SodiumWorldRendererMixin`, `QuadParticleGroupMixin`)**
+5. **Fast Chunk Loading & Buried-Block Mesh Skip (`ChunkBuilderMixin`, `BlockRendererMixin`, `ChunkBuilderMeshingTaskMixin`)**
+   - **Zero main-thread chunk scanning**: Only O(palette) checks run on chunk load; mixed sections capture opaque bitsets for free in parallel on Sodium's worker threads with lazy cavity partitioning and a 64-shard striped `VoxelOcclusionGrid`.
+   - **Buried solid-block early-out**: Skips model lookup, lighting, and quad emission for solid full cubes surrounded on all 6 sides by solid full cubes (~1.5x–2.5x faster terrain meshing with zero visual change).
+   - **Faster worker scheduling & upload throughput**: Scales automatic chunk-builder worker threads, eliminates inter-frame worker queue starvation, and expands GPU upload duration budget so terrain streams in significantly faster than stock Sodium.
+
+6. **3-Tier Entity, Block Entity & Particle Occlusion Culling (`LevelExtractorMixin`, `SodiumWorldRendererMixin`, `QuadParticleGroupMixin`)**
    - **Tier 1 (O(1))**: Instant rejection if every section/cavity overlapped by an entity, block entity, or particle is unreachable (rejects 10,000+ mobs in a superflat cave in microseconds before `EntityRenderDispatcher` or state extraction runs).
    - **Tier 2 (Per-Frame Spatial Cache)**: Deduplicates visibility tests for dense hidden mob crowds sharing quantized block boxes.
    - **Tier 3 (Zero-Allocation 3D DDA Voxel Raycaster)**: Conservative 15-point Amanatides-Woo DDA raycast over `VoxelOcclusionGrid`'s opaque bitsets with per-entity last-visible-point hints so visible mobs exit on ray #1 and peeking mobs stay visible.

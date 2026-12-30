@@ -25,6 +25,9 @@ public final class RandomFpsConfig {
     public boolean tightFaceCulling = true;
     public boolean sealedCavityMeshCulling = true;
     public boolean deferOccludedChunkBuilds = true;
+    public boolean fastChunkLoading = true;
+    public boolean fastBuriedBlockSkip = true;
+    public int chunkLoadSpeedBoost = 4;
     public boolean entityVoxelCulling = true;
     public boolean blockEntityVoxelCulling = true;
     public boolean particleVoxelCulling = true;
@@ -59,6 +62,11 @@ public final class RandomFpsConfig {
             this.maxRaycastDistance = 32;
         } else if (this.maxRaycastDistance > 512) {
             this.maxRaycastDistance = 512;
+        }
+        if (this.chunkLoadSpeedBoost < 1) {
+            this.chunkLoadSpeedBoost = 1;
+        } else if (this.chunkLoadSpeedBoost > 8) {
+            this.chunkLoadSpeedBoost = 8;
         }
     }
 

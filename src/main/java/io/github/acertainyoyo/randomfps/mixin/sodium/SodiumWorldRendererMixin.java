@@ -2,6 +2,7 @@ package io.github.acertainyoyo.randomfps.mixin.sodium;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import io.github.acertainyoyo.randomfps.RandomFpsMod;
+import io.github.acertainyoyo.randomfps.access.RenderSectionManagerExt;
 import io.github.acertainyoyo.randomfps.config.RandomFpsConfig;
 import io.github.acertainyoyo.randomfps.occlusion.CullingEngine;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
@@ -54,7 +55,21 @@ public abstract class SodiumWorldRendererMixin {
         Vec3 pos = camera.position();
         boolean isSpectator = this.client.player != null && this.client.player.isSpectator();
 
+        if (cfg.enabled && this.renderSectionManager != null) {
+            int sx = ((int) Math.floor(pos.x)) >> 4;
+            int sy = ((int) Math.floor(pos.y)) >> 4;
+            int sz = ((int) Math.floor(pos.z)) >> 4;
+            if (!engine.isCameraInitialized()
+                    || sx != engine.getCamSectionX()
+                    || sy != engine.getCamSectionY()
+                    || sz != engine.getCamSectionZ()) {
+                ((RenderSectionManagerExt) (Object) this.renderSectionManager)
+                        .randomfps$ensureCameraNeighborhoodScanned(sx, sy, sz);
+            }
+        }
+
         boolean cavityChanged = engine.beginFrame(pos.x, pos.y, pos.z, isSpectator, cfg);
+        engine.consumeCameraSectionChanged();
         if (cavityChanged && this.renderSectionManager != null) {
             this.renderSectionManager.markGraphDirty();
         }

@@ -57,6 +57,7 @@ public final class CullingEngine {
     private int lastCamBlockX = Integer.MIN_VALUE;
     private int lastCamBlockY = Integer.MIN_VALUE;
     private int lastCamBlockZ = Integer.MIN_VALUE;
+    private boolean cameraSectionChangedThisFrame;
 
     private int frameCounter;
 
@@ -121,6 +122,17 @@ public final class CullingEngine {
         this.lastCamBlockX = Integer.MIN_VALUE;
         this.lastCamBlockY = Integer.MIN_VALUE;
         this.lastCamBlockZ = Integer.MIN_VALUE;
+        this.cameraSectionChangedThisFrame = false;
+    }
+
+    public boolean isCameraInitialized() {
+        return this.cameraInitialized;
+    }
+
+    public boolean consumeCameraSectionChanged() {
+        boolean changed = this.cameraSectionChangedThisFrame;
+        this.cameraSectionChangedThisFrame = false;
+        return changed;
     }
 
     /**
@@ -151,6 +163,9 @@ public final class CullingEngine {
         this.camSectionX = sx;
         this.camSectionY = sy;
         this.camSectionZ = sz;
+        if (sectionChanged) {
+            this.cameraSectionChangedThisFrame = true;
+        }
 
         boolean newSpectatorRelaxed = isSpectator && config.disableInSpectator;
         boolean spectatorChanged = this.cameraInitialized && (newSpectatorRelaxed != this.spectatorRelaxed);

@@ -96,7 +96,7 @@ public abstract class LevelExtractorMixin {
         boolean oldOpaque = oldState.isSolidRender();
         boolean newOpaque = newState.isSolidRender();
         if (oldOpaque != newOpaque) {
-            RandomFpsMod.getEngine().getGrid().updateBlock(pos.getX(), pos.getY(), pos.getZ(), newOpaque);
+            RandomFpsMod.getEngine().getGrid().updateBlockIfPresent(pos.getX(), pos.getY(), pos.getZ(), newOpaque);
         }
     }
 
@@ -104,7 +104,7 @@ public abstract class LevelExtractorMixin {
     private void randomfps$onBlockChanged(BlockPos pos, int flags, CallbackInfo ci) {
         if (this.level != null) {
             BlockState state = this.level.getBlockState(pos);
-            RandomFpsMod.getEngine().getGrid().updateBlock(
+            RandomFpsMod.getEngine().getGrid().updateBlockIfPresent(
                     pos.getX(), pos.getY(), pos.getZ(), state.isSolidRender()
             );
         }
